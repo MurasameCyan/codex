@@ -36,6 +36,8 @@ impl ChatWidget {
         self.interrupted_unified_exec_calls.clear();
         self.foreground_subagent_calls.clear();
         self.subagent_tasks.clear();
+        self.foreground_mcp_calls.clear();
+        self.mcp_tasks.clear();
         self.sync_background_tasks_footer_state();
         self.app_event_tx
             .send(crate::app_event::AppEvent::RefreshSubagents);

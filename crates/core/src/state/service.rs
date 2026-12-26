@@ -12,6 +12,7 @@ use crate::environment_selection::ThreadEnvironments;
 use crate::exec_policy::ExecPolicyManager;
 use crate::guardian::GuardianRejectionCircuitBreaker;
 use crate::mcp::McpManager;
+use crate::mcp_background_tasks::McpBackgroundTaskManager;
 use crate::mcp_tool_exposure::McpHandlerCache;
 use crate::tools::ExecutedToolCallRecorder;
 use crate::tools::handlers::ToolSearchHandlerCache;
@@ -47,6 +48,7 @@ pub(crate) struct SessionServices {
     pub(crate) mcp_runtime: Arc<McpRuntime>,
     /// Immutable MCP handlers scoped to this thread's current binding.
     pub(crate) mcp_handler_cache: McpHandlerCache,
+    pub(crate) mcp_background_tasks: McpBackgroundTaskManager,
     pub(crate) unified_exec_manager: UnifiedExecProcessManager,
     pub(crate) elicitations: ElicitationService,
     #[cfg_attr(not(unix), allow(dead_code))]

@@ -215,6 +215,62 @@ pub(crate) enum RecapTrigger {
 pub(crate) enum AppEvent {
     /// Open the `/agents` view showing running subagents and available agent roles.
     OpenAgentsView,
+    /// Open the unified `/tasks` view showing background shells, subagents, and MCP tasks.
+    OpenTasksView {
+        initial_tab: crate::bottom_pane::TasksViewTab,
+    },
+    /// Refresh all background tasks (shells, subagents, and MCP tasks) for the open `/tasks` view.
+    RefreshBackgroundTasks,
+    /// Deliver the loaded background terminals snapshot to the open `/tasks` view.
+    BackgroundTerminalsLoaded {
+        thread_id: ThreadId,
+        result: Result<Vec<codex_app_server_protocol::ThreadBackgroundTerminal>, String>,
+    },
+    /// Fetch live output tail for a selected background shell (`thread/backgroundTerminals/read`).
+    ReadBackgroundTerminal {
+        process_id: String,
+    },
+    /// Deliver a loaded background shell detail & output tail to the open `/tasks` view.
+    BackgroundTerminalDetailLoaded {
+        thread_id: ThreadId,
+        process_id: String,
+        result: Result<codex_app_server_protocol::ThreadBackgroundTerminalsReadResponse, String>,
+    },
+    /// Terminate a single background shell (`thread/backgroundTerminals/terminate`).
+    TerminateBackgroundTerminal {
+        process_id: String,
+    },
+    /// Report the outcome of terminating a background shell.
+    BackgroundTerminalTerminated {
+        thread_id: ThreadId,
+        process_id: String,
+        result: Result<bool, String>,
+    },
+    /// Deliver the loaded MCP tasks snapshot to the open `/tasks` view.
+    McpTasksLoaded {
+        thread_id: ThreadId,
+        result: Result<Vec<codex_app_server_protocol::McpTask>, String>,
+    },
+    /// Fetch detail & output tail for a selected MCP task (`thread/mcpTask/read`).
+    ReadMcpTaskDetail {
+        task_id: String,
+    },
+    /// Deliver a loaded MCP task detail & output tail to the open `/tasks` view.
+    McpTaskDetailLoaded {
+        thread_id: ThreadId,
+        task_id: String,
+        result: Result<codex_app_server_protocol::ThreadMcpTaskReadResponse, String>,
+    },
+    /// Stop a running MCP task (`thread/mcpTask/stop`).
+    StopMcpTask {
+        task_id: String,
+    },
+    /// Report the outcome of stopping an MCP task.
+    McpTaskStopped {
+        thread_id: ThreadId,
+        task_id: String,
+        result: Result<bool, String>,
+    },
     /// Refresh the `/agents` list from app-server (`thread/subagent/list`).
     RefreshSubagents,
     /// Deliver the loaded subagents & agent roles snapshot to the open `/agents` view.

@@ -667,6 +667,12 @@ client_request_definitions! {
         serialization: thread_id(params.thread_id),
         response: v2::ThreadBackgroundTerminalsListResponse,
     },
+    #[experimental("thread/backgroundTerminals/read")]
+    ThreadBackgroundTerminalsRead => "thread/backgroundTerminals/read" {
+        params: v2::ThreadBackgroundTerminalsReadParams,
+        serialization: thread_id(params.thread_id),
+        response: v2::ThreadBackgroundTerminalsReadResponse,
+    },
     #[experimental("thread/backgroundTerminals/terminate")]
     ThreadBackgroundTerminalsTerminate => "thread/backgroundTerminals/terminate" {
         params: v2::ThreadBackgroundTerminalsTerminateParams,
@@ -693,6 +699,21 @@ client_request_definitions! {
         params: v2::ThreadSubagentStopParams,
         serialization: thread_id(params.thread_id),
         response: v2::ThreadSubagentStopResponse,
+    },
+    ThreadMcpTaskList => "thread/mcpTask/list" {
+        params: v2::ThreadMcpTaskListParams,
+        serialization: thread_id(params.thread_id),
+        response: v2::ThreadMcpTaskListResponse,
+    },
+    ThreadMcpTaskRead => "thread/mcpTask/read" {
+        params: v2::ThreadMcpTaskReadParams,
+        serialization: thread_id(params.thread_id),
+        response: v2::ThreadMcpTaskReadResponse,
+    },
+    ThreadMcpTaskStop => "thread/mcpTask/stop" {
+        params: v2::ThreadMcpTaskStopParams,
+        serialization: thread_id(params.thread_id),
+        response: v2::ThreadMcpTaskStopResponse,
     },
     ThreadRewind => "thread/rewind" {
         params: v2::ThreadRewindParams,
@@ -1651,6 +1672,7 @@ server_notification_definitions! {
     FileChangePatchUpdated => "item/fileChange/patchUpdated" (v2::FileChangePatchUpdatedNotification),
     ServerRequestResolved => "serverRequest/resolved" (v2::ServerRequestResolvedNotification),
     McpToolCallProgress => "item/mcpToolCall/progress" (v2::McpToolCallProgressNotification),
+    McpTaskUpdated => "thread/mcpTask/updated" (v2::McpTaskUpdatedNotification),
     SubagentToolCallProgress => "item/subagentToolCall/progress" (v2::SubagentToolCallProgressNotification),
     SubagentTaskUpdated => "thread/subagent/updated" (v2::SubagentTaskUpdatedNotification),
     McpServerOauthLoginCompleted => "mcpServer/oauthLogin/completed" (v2::McpServerOauthLoginCompletedNotification),

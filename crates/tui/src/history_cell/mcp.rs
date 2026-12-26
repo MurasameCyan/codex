@@ -14,18 +14,6 @@ use codex_app_server_protocol::McpServerConnectionStatus;
 use result::McpResultKind;
 use result::McpToolResult;
 
-#[derive(Debug)]
-struct McpImageOutputCell;
-
-impl HistoryCell for McpImageOutputCell {
-    fn display_lines(&self, _width: u16) -> Vec<Line<'static>> {
-        vec!["tool result (image output)".into()]
-    }
-
-    fn raw_lines(&self) -> Vec<Line<'static>> {
-        vec![Line::from("tool result (image output)")]
-    }
-}
 fn mcp_auth_status_label(status: McpAuthStatus) -> &'static str {
     match status {
         McpAuthStatus::Unknown => "Unknown",
@@ -42,6 +30,8 @@ pub(crate) struct McpToolCallCell {
     start_time: Instant,
     duration: Option<Duration>,
     completed_at: Option<Instant>,
+    progress_message: Option<String>,
+    is_backgrounded: bool,
     result: Option<Result<McpToolResult, String>>,
     animations_enabled: bool,
 }
@@ -79,6 +69,8 @@ impl McpToolCallCell {
             start_time: Instant::now(),
             duration: None,
             completed_at: None,
+            progress_message: None,
+            is_backgrounded: false,
             result: None,
             animations_enabled,
         }
@@ -88,21 +80,31 @@ impl McpToolCallCell {
         &self.call_id
     }
 
+    pub(crate) fn set_progress(&mut self, message: String) {
+        let trimmed = message.trim();
+        if !trimmed.is_empty() {
+            self.progress_message = Some(trimmed.to_string());
+        }
+    }
+
+    pub(crate) fn mark_backgrounded(&mut self) {
+        self.is_backgrounded = true;
+    }
+
+    pub(crate) fn is_backgrounded(&self) -> bool {
+        self.is_backgrounded
+    }
+
     pub(crate) fn complete(
         &mut self,
         duration: Duration,
         result: Result<codex_protocol::mcp::CallToolResult, String>,
-    ) -> Option<Box<dyn HistoryCell>> {
+    ) {
         let result = result.map(|result| McpToolResult::new(result, self.result_kind()));
-        let image_cell = result
-            .as_ref()
-            .ok()
-            .filter(|result| result.has_image)
-            .map(|_| Box::new(McpImageOutputCell) as Box<dyn HistoryCell>);
         self.duration = Some(duration);
         self.completed_at = Some(Instant::now());
+        self.progress_message = None;
         self.result = Some(result);
-        image_cell
     }
 
     fn success(&self) -> Option<bool> {
@@ -114,6 +116,9 @@ impl McpToolCallCell {
     }
 
     pub(crate) fn mark_failed(&mut self) {
+        if self.is_backgrounded {
+            return;
+        }
         let elapsed = self.start_time.elapsed();
         self.duration = Some(elapsed);
         self.completed_at = Some(Instant::now());
@@ -192,7 +197,9 @@ impl McpToolCallCell {
 
         if let Some(result) = &self.result {
             match result {
-                Ok(McpToolResult { content, .. }) => {
+                Ok(McpToolResult {
+                    content, has_image, ..
+                }) => {
                     if !content.is_empty() {
                         for block in content {
                             let text = if compact && status == Some(true) {
@@ -216,11 +223,11 @@ impl McpToolCallCell {
                                     ),
                                     None => block.render(detail_wrap_width),
                                 }
-                            } else if node_repl
-                                && mode == McpToolCallRenderMode::Transcript
-                                && let Some(output) = block.text()
-                            {
-                                output.trim_end_matches('\n').to_string()
+                            } else if mode == McpToolCallRenderMode::Transcript {
+                                block
+                                    .text()
+                                    .map(|output| output.trim_end_matches('\n').to_string())
+                                    .unwrap_or_else(|| block.render_untruncated())
                             } else {
                                 block.render(detail_wrap_width)
                             };
@@ -236,10 +243,13 @@ impl McpToolCallCell {
                             }
                         }
                     }
+                    if *has_image {
+                        detail_lines.push(Line::from("[Image output]".dim()));
+                    }
                 }
                 Err(err) => {
                     let err_text = format!("Error: {err}");
-                    let err_text = if node_repl && mode == McpToolCallRenderMode::Transcript {
+                    let err_text = if mode == McpToolCallRenderMode::Transcript {
                         err_text
                     } else {
                         format_and_truncate_tool_result(
@@ -257,6 +267,24 @@ impl McpToolCallCell {
                     );
                     detail_lines.extend(wrapped.iter().map(line_to_static));
                 }
+            }
+        } else {
+            if self.is_backgrounded {
+                detail_lines.push(Line::from(vec![
+                    "Running in background".cyan(),
+                    " · /tasks to manage".dim(),
+                ]));
+            }
+            if let Some(progress) = self.progress_message.as_deref() {
+                let progress_line =
+                    Line::from(truncate_text(progress, /*max_graphemes*/ 120).dim());
+                let wrapped = adaptive_wrap_line(
+                    &progress_line,
+                    RtOptions::new(detail_wrap_width)
+                        .initial_indent("".into())
+                        .subsequent_indent("    ".into()),
+                );
+                detail_lines.extend(wrapped.iter().map(line_to_static));
             }
         }
 
@@ -291,10 +319,15 @@ impl HistoryCell for McpToolCallCell {
 
         if let Some(result) = &self.result {
             match result {
-                Ok(McpToolResult { content, .. }) => {
+                Ok(McpToolResult {
+                    content, has_image, ..
+                }) => {
                     for block in content {
                         let text = block.render(RAW_TOOL_OUTPUT_WIDTH);
                         lines.extend(raw_lines_from_source(&text));
+                    }
+                    if *has_image {
+                        lines.push(Line::from("[Image output]"));
                     }
                 }
                 Err(err) => lines.push(Line::from(format!("Error: {err}"))),

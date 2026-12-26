@@ -89,8 +89,8 @@ const RAW_TOOL_OUTPUT_WIDTH: usize = 10_000;
 
 mod approvals;
 mod base;
-mod exec;
 mod hook_cell;
+mod image;
 mod live_tool;
 mod markdown_render_cache;
 mod mcp;
@@ -107,10 +107,10 @@ mod subagent;
 
 pub(crate) use approvals::*;
 pub(crate) use base::*;
-pub(crate) use exec::*;
 pub(crate) use hook_cell::HookCell;
 pub(crate) use hook_cell::new_active_hook_cell;
 pub(crate) use hook_cell::new_completed_hook_cell;
+pub(crate) use image::*;
 pub(crate) use live_tool::LiveToolCell;
 pub(crate) use live_tool::TOOL_COMPLETION_RETENTION;
 pub(crate) use live_tool::ToolPreview;
@@ -138,9 +138,13 @@ pub(crate) struct ToolActivity {
     pub(crate) call_count: usize,
     pub(crate) read_files: usize,
     pub(crate) searches: usize,
+    pub(crate) web_searches: usize,
+    pub(crate) viewed_images: usize,
+    pub(crate) generated_images: usize,
     pub(crate) listed_directories: usize,
     pub(crate) shell_commands: usize,
     pub(crate) mcp_calls: usize,
+    pub(crate) subagents: usize,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -154,11 +158,15 @@ impl ToolActivity {
         self.call_count = self.call_count.saturating_add(other.call_count);
         self.read_files = self.read_files.saturating_add(other.read_files);
         self.searches = self.searches.saturating_add(other.searches);
+        self.web_searches = self.web_searches.saturating_add(other.web_searches);
+        self.viewed_images = self.viewed_images.saturating_add(other.viewed_images);
+        self.generated_images = self.generated_images.saturating_add(other.generated_images);
         self.listed_directories = self
             .listed_directories
             .saturating_add(other.listed_directories);
         self.shell_commands = self.shell_commands.saturating_add(other.shell_commands);
         self.mcp_calls = self.mcp_calls.saturating_add(other.mcp_calls);
+        self.subagents = self.subagents.saturating_add(other.subagents);
     }
 }
 

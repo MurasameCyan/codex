@@ -762,6 +762,15 @@ impl ThreadRequestProcessor {
             .map(|response| Some(response.into()))
     }
 
+    pub(crate) async fn thread_background_terminals_read(
+        &self,
+        params: ThreadBackgroundTerminalsReadParams,
+    ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
+        self.thread_background_terminals_read_inner(params)
+            .await
+            .map(|response| Some(response.into()))
+    }
+
     pub(crate) async fn thread_background_terminals_background(
         &self,
         params: ThreadBackgroundTerminalsBackgroundParams,
@@ -794,6 +803,33 @@ impl ThreadRequestProcessor {
         params: ThreadSubagentStopParams,
     ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
         self.thread_subagent_stop_inner(params)
+            .await
+            .map(|response| Some(response.into()))
+    }
+
+    pub(crate) async fn thread_mcp_task_list(
+        &self,
+        params: ThreadMcpTaskListParams,
+    ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
+        self.thread_mcp_task_list_inner(params)
+            .await
+            .map(|response| Some(response.into()))
+    }
+
+    pub(crate) async fn thread_mcp_task_read(
+        &self,
+        params: ThreadMcpTaskReadParams,
+    ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
+        self.thread_mcp_task_read_inner(params)
+            .await
+            .map(|response| Some(response.into()))
+    }
+
+    pub(crate) async fn thread_mcp_task_stop(
+        &self,
+        params: ThreadMcpTaskStopParams,
+    ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
+        self.thread_mcp_task_stop_inner(params)
             .await
             .map(|response| Some(response.into()))
     }
@@ -2080,6 +2116,10 @@ impl ThreadRequestProcessor {
                 process_id: terminal.process_id,
                 command: terminal.command,
                 cwd: terminal.cwd.into(),
+                output_file: terminal
+                    .output_file
+                    .map(|path| path.to_string_lossy().into_owned()),
+                started_at_ms: Some(terminal.started_at_ms),
                 os_pid: None,
                 cpu_percent: None,
                 rss_kb: None,
@@ -2089,6 +2129,49 @@ impl ThreadRequestProcessor {
         let (data, next_cursor) = paginate_background_terminals(&terminals, cursor, limit)?;
 
         Ok(ThreadBackgroundTerminalsListResponse { data, next_cursor })
+    }
+
+    async fn thread_background_terminals_read_inner(
+        &self,
+        params: ThreadBackgroundTerminalsReadParams,
+    ) -> Result<ThreadBackgroundTerminalsReadResponse, JSONRPCErrorError> {
+        let ThreadBackgroundTerminalsReadParams {
+            thread_id,
+            process_id,
+            max_bytes,
+        } = params;
+        let process_id = process_id.parse::<i32>().map_err(|err| {
+            invalid_request(format!("invalid background terminal process id: {err}"))
+        })?;
+        let max_bytes =
+            usize::try_from(max_bytes.unwrap_or(16_384).clamp(512, 131_072)).unwrap_or(16_384);
+
+        let (_, thread) = self.load_thread(&thread_id).await?;
+        let tail = thread
+            .read_background_terminal_output(process_id, max_bytes)
+            .await
+            .ok_or_else(|| {
+                invalid_request(format!("background terminal not found: {process_id}"))
+            })?;
+        Ok(ThreadBackgroundTerminalsReadResponse {
+            terminal: ThreadBackgroundTerminal {
+                item_id: tail.terminal.item_id,
+                process_id: tail.terminal.process_id,
+                command: tail.terminal.command,
+                cwd: tail.terminal.cwd.into(),
+                output_file: tail
+                    .terminal
+                    .output_file
+                    .map(|path| path.to_string_lossy().into_owned()),
+                started_at_ms: Some(tail.terminal.started_at_ms),
+                os_pid: None,
+                cpu_percent: None,
+                rss_kb: None,
+            },
+            output: tail.output,
+            total_bytes: tail.total_bytes,
+            truncated: tail.truncated,
+        })
     }
 
     async fn thread_background_terminals_terminate_inner(
@@ -2172,6 +2255,48 @@ impl ThreadRequestProcessor {
             .await
             .map_err(invalid_request)?;
         Ok(ThreadSubagentStopResponse { stopped })
+    }
+
+    async fn thread_mcp_task_list_inner(
+        &self,
+        params: ThreadMcpTaskListParams,
+    ) -> Result<ThreadMcpTaskListResponse, JSONRPCErrorError> {
+        let (_, thread) = self.load_thread(&params.thread_id).await?;
+        let tasks = thread
+            .list_mcp_tasks()
+            .await
+            .into_iter()
+            .map(Into::into)
+            .collect();
+        Ok(ThreadMcpTaskListResponse { tasks })
+    }
+
+    async fn thread_mcp_task_read_inner(
+        &self,
+        params: ThreadMcpTaskReadParams,
+    ) -> Result<ThreadMcpTaskReadResponse, JSONRPCErrorError> {
+        let (_, thread) = self.load_thread(&params.thread_id).await?;
+        let max_bytes = usize::try_from(params.max_bytes.unwrap_or(16_384).clamp(512, 131_072))
+            .unwrap_or(16_384);
+        let detail = thread
+            .read_mcp_task(&params.task_id, max_bytes)
+            .await
+            .ok_or_else(|| invalid_request(format!("MCP task not found: {}", params.task_id)))?;
+        Ok(ThreadMcpTaskReadResponse {
+            task: detail.task.into(),
+            output: detail.output,
+            total_bytes: detail.total_bytes,
+            truncated: detail.truncated,
+        })
+    }
+
+    async fn thread_mcp_task_stop_inner(
+        &self,
+        params: ThreadMcpTaskStopParams,
+    ) -> Result<ThreadMcpTaskStopResponse, JSONRPCErrorError> {
+        let (_, thread) = self.load_thread(&params.thread_id).await?;
+        let stopped = thread.stop_mcp_task(&params.task_id).await;
+        Ok(ThreadMcpTaskStopResponse { stopped })
     }
 
     async fn thread_shell_command_inner(

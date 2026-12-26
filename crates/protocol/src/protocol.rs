@@ -1119,6 +1119,10 @@ pub enum EventMsg {
     SubagentToolCallProgress(SubagentToolCallProgressEvent),
     /// Live state update for a tracked subagent task (foreground or background).
     SubagentTaskUpdated(SubagentTaskUpdatedEvent),
+    /// Live progress notification from an MCP server during a tool call.
+    McpToolCallProgress(McpToolCallProgressEvent),
+    /// Live state update for a tracked MCP tool call task (foreground or background).
+    McpTaskUpdated(McpTaskUpdatedEvent),
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, JsonSchema, TS, EnumIter)]
@@ -1360,6 +1364,71 @@ pub struct SubagentToolCallProgressEvent {
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, JsonSchema, TS)]
 pub struct SubagentTaskUpdatedEvent {
     pub task: SubagentTaskSnapshot,
+}
+
+/// Lifecycle status of a tracked MCP tool call task.
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, JsonSchema, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(rename_all = "snake_case")]
+pub enum McpTaskStatus {
+    Running,
+    Completed,
+    Failed,
+    Killed,
+}
+
+/// Snapshot of a tracked MCP tool call task for task manager UI and RPCs.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, JsonSchema, TS)]
+pub struct McpTaskSnapshot {
+    pub task_id: String,
+    pub server: String,
+    pub tool: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub arguments_preview: Option<String>,
+    pub status: McpTaskStatus,
+    pub is_backgrounded: bool,
+    pub started_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub ended_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub progress: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub total: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub progress_message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub result_preview: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub output_file: Option<String>,
+}
+
+/// Live progress notification emitted by an MCP server during a tool call.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, JsonSchema, TS)]
+pub struct McpToolCallProgressEvent {
+    pub call_id: String,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub progress: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub total: Option<f64>,
+}
+
+/// Live notification emitted whenever a tracked MCP task is created or updated.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, JsonSchema, TS)]
+pub struct McpTaskUpdatedEvent {
+    pub task: McpTaskSnapshot,
 }
 
 /// Turn kinds that reject same-turn steering.

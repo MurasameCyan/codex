@@ -220,6 +220,12 @@ impl ChatWidget {
             ServerNotification::McpServerStatusUpdated(notification) => {
                 self.on_mcp_server_status_updated(notification)
             }
+            ServerNotification::McpToolCallProgress(notification) => {
+                self.on_mcp_tool_call_progress(notification);
+            }
+            ServerNotification::McpTaskUpdated(notification) => {
+                self.on_mcp_task_updated(notification);
+            }
             ServerNotification::SubagentToolCallProgress(notification) => {
                 self.on_subagent_tool_call_progress(notification);
             }
@@ -268,7 +274,6 @@ impl ChatWidget {
             | ServerNotification::ProcessExited(_)
             | ServerNotification::McpServerEventStream(_)
             | ServerNotification::FileChangePatchUpdated(_)
-            | ServerNotification::McpToolCallProgress(_)
             | ServerNotification::McpServerOauthLoginCompleted(_)
             | ServerNotification::EnvironmentConnected(_)
             | ServerNotification::EnvironmentDisconnected(_)
@@ -418,8 +423,8 @@ impl ChatWidget {
             ThreadItem::WebSearch(item) => {
                 self.on_web_search_begin(item.id);
             }
-            ThreadItem::ImageGeneration(_) => {
-                self.on_image_generation_begin();
+            ThreadItem::ImageGeneration(item) => {
+                self.on_image_generation_begin(item.id);
             }
             ThreadItem::Sleep(_) if replay_kind.is_none() && self.bottom_pane.is_task_running() => {
                 self.restore_status_indicator_after_modal();

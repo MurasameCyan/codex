@@ -9,6 +9,8 @@ use crate::protocol::v2::DynamicToolCallStatus;
 use crate::protocol::v2::FileChangePatchUpdatedNotification;
 use crate::protocol::v2::ItemCompletedNotification;
 use crate::protocol::v2::ItemStartedNotification;
+use crate::protocol::v2::McpTaskUpdatedNotification;
+use crate::protocol::v2::McpToolCallProgressNotification;
 use crate::protocol::v2::PlanDeltaNotification;
 use crate::protocol::v2::ReasoningSummaryPartAddedNotification;
 use crate::protocol::v2::ReasoningSummaryTextDeltaNotification;
@@ -87,6 +89,20 @@ pub fn item_event_to_server_notification(
         }
         EventMsg::SubagentTaskUpdated(event) => {
             ServerNotification::SubagentTaskUpdated(SubagentTaskUpdatedNotification {
+                thread_id,
+                task: event.task.into(),
+            })
+        }
+        EventMsg::McpToolCallProgress(event) => {
+            ServerNotification::McpToolCallProgress(McpToolCallProgressNotification {
+                thread_id,
+                turn_id,
+                item_id: event.call_id,
+                message: event.message,
+            })
+        }
+        EventMsg::McpTaskUpdated(event) => {
+            ServerNotification::McpTaskUpdated(McpTaskUpdatedNotification {
                 thread_id,
                 task: event.task.into(),
             })

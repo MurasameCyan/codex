@@ -77,6 +77,7 @@ mod hook_runtime;
 mod image_preparation;
 mod installation_id;
 pub(crate) mod mcp;
+pub mod mcp_background_tasks;
 mod mcp_skill_dependencies;
 mod mcp_tool_exposure;
 mod network_policy_decision;

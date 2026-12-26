@@ -1570,6 +1570,7 @@ impl UnifiedExecProcessManager {
             network_approval,
             session: Arc::downgrade(&context.session),
             last_used: started_at,
+            started_at_ms: chrono::Utc::now().timestamp_millis(),
         };
         let pruned_entry = {
             let mut store = self.process_store.lock().await;
@@ -2250,8 +2251,46 @@ impl UnifiedExecProcessManager {
                 process_id: entry.process_id.to_string(),
                 command: entry.hook_command.clone(),
                 cwd: entry.cwd.clone(),
+                output_file: entry.output_file.clone(),
+                started_at_ms: entry.started_at_ms,
+                is_backgrounded: entry.backgrounded.load(Ordering::Acquire),
             })
             .collect()
+    }
+
+    pub(crate) async fn read_process_tail(
+        &self,
+        process_id: i32,
+        max_bytes: usize,
+    ) -> Option<crate::codex_thread::BackgroundTerminalOutputTail> {
+        let info = {
+            let store = self.process_store.lock().await;
+            let entry = store.processes.get(&process_id)?;
+            BackgroundTerminalInfo {
+                item_id: entry.call_id.clone(),
+                process_id: entry.process_id.to_string(),
+                command: entry.hook_command.clone(),
+                cwd: entry.cwd.clone(),
+                output_file: entry.output_file.clone(),
+                started_at_ms: entry.started_at_ms,
+                is_backgrounded: entry.backgrounded.load(Ordering::Acquire),
+            }
+        };
+
+        let (output, total_bytes, truncated) = if let Some(path) = info.output_file.as_ref() {
+            crate::mcp_background_tasks::read_file_tail(path, max_bytes)
+                .await
+                .unwrap_or_default()
+        } else {
+            (String::new(), 0, false)
+        };
+
+        Some(crate::codex_thread::BackgroundTerminalOutputTail {
+            terminal: info,
+            output,
+            total_bytes,
+            truncated,
+        })
     }
 
     pub(crate) async fn terminate_process(&self, process_id: i32) -> bool {

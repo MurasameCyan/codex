@@ -72,6 +72,7 @@ mod rewind_view;
 mod status_line_setup;
 mod status_line_style;
 mod status_surface_preview;
+mod tasks_view;
 mod title_setup;
 pub(crate) use action_required_title::ACTION_REQUIRED_PREVIEW_PREFIX;
 pub(crate) use action_required_title::build_action_required_title_text;
@@ -99,6 +100,8 @@ pub(crate) use rewind_view::RewindRestoreAction;
 pub(crate) use rewind_view::RewindRestoreOption;
 pub(crate) use rewind_view::RewindViewParams;
 pub(crate) use status_line_style::status_line_from_segments;
+pub(crate) use tasks_view::TasksView;
+pub(crate) use tasks_view::TasksViewTab;
 mod bottom_pane_view;
 mod effort_ignition;
 mod footer_two_line;
@@ -1570,6 +1573,167 @@ impl BottomPane {
         self.view_stack.iter_mut().rev().find_map(|view| {
             view.as_any_mut()
                 .and_then(|any| any.downcast_mut::<AgentsView>())
+        })
+    }
+
+    pub(crate) fn has_active_tasks_view(&self) -> bool {
+        self.view_stack
+            .iter()
+            .any(|view| view.view_id() == Some(tasks_view::TASKS_VIEW_ID))
+    }
+
+    pub(crate) fn show_tasks_view(
+        &mut self,
+        shells: Vec<codex_app_server_protocol::ThreadBackgroundTerminal>,
+        agents: Vec<codex_app_server_protocol::SubagentTask>,
+        mcp_tasks: Vec<codex_app_server_protocol::McpTask>,
+        initial_tab: TasksViewTab,
+    ) {
+        if let Some(view) = self.tasks_view_mut() {
+            view.apply_shells(shells);
+            view.apply_agents(agents);
+            view.apply_mcp_tasks(mcp_tasks);
+            view.select_tab(initial_tab);
+            self.request_redraw();
+            return;
+        }
+        let view = TasksView::new(
+            shells,
+            agents,
+            mcp_tasks,
+            initial_tab,
+            self.app_event_tx.clone(),
+        );
+        self.push_view(Box::new(view));
+    }
+
+    pub(crate) fn update_tasks_view_shells(
+        &mut self,
+        shells: Vec<codex_app_server_protocol::ThreadBackgroundTerminal>,
+    ) {
+        if let Some(view) = self.tasks_view_mut() {
+            view.apply_shells(shells);
+            self.request_redraw();
+        }
+    }
+
+    pub(crate) fn update_tasks_view_agents(
+        &mut self,
+        agents: Vec<codex_app_server_protocol::SubagentTask>,
+    ) {
+        if let Some(view) = self.tasks_view_mut() {
+            view.apply_agents(agents);
+            self.request_redraw();
+        }
+    }
+
+    pub(crate) fn update_tasks_view_agent_task(
+        &mut self,
+        task: codex_app_server_protocol::SubagentTask,
+    ) {
+        if let Some(view) = self.tasks_view_mut() {
+            view.upsert_agent(task);
+            self.request_redraw();
+        }
+    }
+
+    pub(crate) fn update_tasks_view_mcp_tasks(
+        &mut self,
+        tasks: Vec<codex_app_server_protocol::McpTask>,
+    ) {
+        if let Some(view) = self.tasks_view_mut() {
+            view.apply_mcp_tasks(tasks);
+            self.request_redraw();
+        }
+    }
+
+    pub(crate) fn update_tasks_view_mcp_task(&mut self, task: codex_app_server_protocol::McpTask) {
+        if let Some(view) = self.tasks_view_mut() {
+            view.upsert_mcp_task(task);
+            self.request_redraw();
+        }
+    }
+
+    pub(crate) fn update_tasks_view_mcp_progress(&mut self, item_id: &str, message: &str) {
+        if let Some(view) = self.tasks_view_mut() {
+            view.update_mcp_progress(item_id, message);
+            self.request_redraw();
+        }
+    }
+
+    pub(crate) fn append_tasks_view_shell_output(&mut self, process_id: &str, lines: &[String]) {
+        if let Some(view) = self.tasks_view_mut() {
+            view.append_shell_output_lines(process_id, lines);
+            self.request_redraw();
+        }
+    }
+
+    pub(crate) fn update_tasks_view_shell_detail(
+        &mut self,
+        terminal: codex_app_server_protocol::ThreadBackgroundTerminal,
+        output: String,
+        total_bytes: u64,
+        truncated: bool,
+    ) {
+        if let Some(view) = self.tasks_view_mut() {
+            view.apply_shell_detail(terminal, output, total_bytes, truncated);
+            self.request_redraw();
+        }
+    }
+
+    pub(crate) fn update_tasks_view_shell_detail_error(
+        &mut self,
+        process_id: &str,
+        message: String,
+    ) {
+        if let Some(view) = self.tasks_view_mut() {
+            view.apply_shell_detail_error(process_id, message);
+            self.request_redraw();
+        }
+    }
+
+    pub(crate) fn update_tasks_view_agent_detail(
+        &mut self,
+        task: codex_app_server_protocol::SubagentTask,
+        transcript: Vec<codex_app_server_protocol::SubagentTranscriptEntry>,
+    ) {
+        if let Some(view) = self.tasks_view_mut() {
+            view.apply_agent_detail(task, transcript);
+            self.request_redraw();
+        }
+    }
+
+    pub(crate) fn update_tasks_view_agent_detail_error(&mut self, agent_id: &str, message: String) {
+        if let Some(view) = self.tasks_view_mut() {
+            view.apply_agent_detail_error(agent_id, message);
+            self.request_redraw();
+        }
+    }
+
+    pub(crate) fn update_tasks_view_mcp_detail(
+        &mut self,
+        task: codex_app_server_protocol::McpTask,
+        output: String,
+        total_bytes: u64,
+        truncated: bool,
+    ) {
+        if let Some(view) = self.tasks_view_mut() {
+            view.apply_mcp_detail(task, output, total_bytes, truncated);
+            self.request_redraw();
+        }
+    }
+
+    pub(crate) fn update_tasks_view_mcp_detail_error(&mut self, task_id: &str, message: String) {
+        if let Some(view) = self.tasks_view_mut() {
+            view.apply_mcp_detail_error(task_id, message);
+            self.request_redraw();
+        }
+    }
+
+    fn tasks_view_mut(&mut self) -> Option<&mut TasksView> {
+        self.view_stack.iter_mut().rev().find_map(|view| {
+            view.as_any_mut()
+                .and_then(|any| any.downcast_mut::<TasksView>())
         })
     }
 

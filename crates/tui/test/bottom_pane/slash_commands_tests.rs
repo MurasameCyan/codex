@@ -155,6 +155,7 @@ fn side_conversation_hides_commands_without_side_flag() {
         vec![
             SlashCommand::Ide,
             SlashCommand::Agents,
+            SlashCommand::Tasks,
             SlashCommand::Copy,
             SlashCommand::Export,
             SlashCommand::Raw,

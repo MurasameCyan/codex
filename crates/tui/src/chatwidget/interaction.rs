@@ -168,8 +168,15 @@ impl ChatWidget {
             && self.bottom_pane.no_modal_or_popup_active()
             && !self.bottom_pane.composer_is_vim_normal_mode()
         {
+            self.pending_background_kinds = Some((
+                !self.foreground_unified_exec_calls.is_empty(),
+                !self.foreground_subagent_calls.is_empty(),
+                !self.foreground_mcp_calls.is_empty(),
+            ));
             if self.submit_op(AppCommand::background_foreground_commands()) {
                 self.request_redraw();
+            } else {
+                self.pending_background_kinds = None;
             }
             return;
         }

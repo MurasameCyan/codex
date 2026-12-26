@@ -2250,6 +2250,113 @@
       ],
       "type": "object"
     },
+    "McpTask": {
+      "properties": {
+        "argumentsPreview": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "endedAtMs": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "isBackgrounded": {
+          "type": "boolean"
+        },
+        "outputFile": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "progress": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "progressMessage": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "resultPreview": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "server": {
+          "type": "string"
+        },
+        "startedAtMs": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "status": {
+          "$ref": "#/definitions/McpTaskStatus"
+        },
+        "taskId": {
+          "type": "string"
+        },
+        "tool": {
+          "type": "string"
+        },
+        "total": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "isBackgrounded",
+        "server",
+        "startedAtMs",
+        "status",
+        "taskId",
+        "tool"
+      ],
+      "type": "object"
+    },
+    "McpTaskStatus": {
+      "enum": [
+        "running",
+        "completed",
+        "failed",
+        "killed"
+      ],
+      "type": "string"
+    },
+    "McpTaskUpdatedNotification": {
+      "properties": {
+        "task": {
+          "$ref": "#/definitions/McpTask"
+        },
+        "threadId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "task",
+        "threadId"
+      ],
+      "type": "object"
+    },
     "McpToolCallAppContext": {
       "properties": {
         "actionName": {
@@ -6863,6 +6970,26 @@
         "params"
       ],
       "title": "Item/mcpToolCall/progressNotification",
+      "type": "object"
+    },
+    {
+      "properties": {
+        "method": {
+          "enum": [
+            "thread/mcpTask/updated"
+          ],
+          "title": "Thread/mcpTask/updatedNotificationMethod",
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/McpTaskUpdatedNotification"
+        }
+      },
+      "required": [
+        "method",
+        "params"
+      ],
+      "title": "Thread/mcpTask/updatedNotification",
       "type": "object"
     },
     {

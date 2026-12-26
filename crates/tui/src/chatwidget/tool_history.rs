@@ -22,9 +22,13 @@ impl ChatWidget {
                 .into_iter()
                 .collect()
         } else if let Some(search) = cell.as_any().downcast_ref::<WebSearchCell>() {
-            search
-                .tool_group_preview_is_active()
-                .then(|| search.call_id().to_string())
+            search.running_call_ids()
+        } else if let Some(img) = cell
+            .as_any()
+            .downcast_ref::<history_cell::ImageGenerationCell>()
+        {
+            img.is_running()
+                .then(|| img.call_id().to_string())
                 .into_iter()
                 .collect()
         } else if let Some(subagent) = cell.as_any().downcast_ref::<history_cell::SubagentCell>() {
@@ -53,6 +57,11 @@ impl ChatWidget {
                 mcp.mark_failed();
             } else if let Some(search) = cell.as_any_mut().downcast_mut::<WebSearchCell>() {
                 search.complete();
+            } else if let Some(img) = cell
+                .as_any_mut()
+                .downcast_mut::<history_cell::ImageGenerationCell>()
+            {
+                img.mark_failed();
             } else if let Some(subagent) = cell
                 .as_any_mut()
                 .downcast_mut::<history_cell::SubagentCell>()
@@ -60,8 +69,15 @@ impl ChatWidget {
                 subagent.mark_failed();
             }
         }
-        self.transcript
-            .running_tool_cells
-            .retain(|id, _| self.interrupted_unified_exec_calls.contains(id));
+        self.transcript.running_tool_cells.retain(|id, shared| {
+            if self.interrupted_unified_exec_calls.contains(id) {
+                return true;
+            }
+            shared
+                .lock()
+                .as_any()
+                .downcast_ref::<McpToolCallCell>()
+                .is_some_and(|mcp| mcp.is_backgrounded() && mcp.tool_group_preview_is_active())
+        });
     }
 }

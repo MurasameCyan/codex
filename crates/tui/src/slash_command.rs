@@ -44,6 +44,7 @@ pub enum SlashCommand {
     Plan,
     Goal,
     Agents,
+    Tasks,
     Side,
     Btw,
     Copy,
@@ -126,6 +127,7 @@ impl SlashCommand {
             SlashCommand::Plan => "switch to Plan mode",
             SlashCommand::Goal => "set or view the goal for a long-running task",
             SlashCommand::Agents => "view and manage running subagents and agent roles",
+            SlashCommand::Tasks => "view and manage background shells, agents, and MCP tasks",
             SlashCommand::Side | SlashCommand::Btw => {
                 "start a side conversation in an ephemeral fork"
             }
@@ -185,6 +187,7 @@ impl SlashCommand {
             self,
             SlashCommand::Copy
                 | SlashCommand::Agents
+                | SlashCommand::Tasks
                 | SlashCommand::Export
                 | SlashCommand::Raw
                 | SlashCommand::Diff
@@ -253,6 +256,7 @@ impl SlashCommand {
             SlashCommand::Rollout => true,
             SlashCommand::TestApproval => true,
             SlashCommand::Agents => true,
+            SlashCommand::Tasks => true,
             SlashCommand::Theme => false,
         }
     }

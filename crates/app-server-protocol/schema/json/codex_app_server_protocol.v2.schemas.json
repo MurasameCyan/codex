@@ -1583,6 +1583,78 @@
             },
             "method": {
               "enum": [
+                "thread/mcpTask/list"
+              ],
+              "title": "Thread/mcpTask/listRequestMethod",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/definitions/ThreadMcpTaskListParams"
+            }
+          },
+          "required": [
+            "id",
+            "method",
+            "params"
+          ],
+          "title": "Thread/mcpTask/listRequest",
+          "type": "object"
+        },
+        {
+          "properties": {
+            "id": {
+              "$ref": "#/definitions/RequestId"
+            },
+            "method": {
+              "enum": [
+                "thread/mcpTask/read"
+              ],
+              "title": "Thread/mcpTask/readRequestMethod",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/definitions/ThreadMcpTaskReadParams"
+            }
+          },
+          "required": [
+            "id",
+            "method",
+            "params"
+          ],
+          "title": "Thread/mcpTask/readRequest",
+          "type": "object"
+        },
+        {
+          "properties": {
+            "id": {
+              "$ref": "#/definitions/RequestId"
+            },
+            "method": {
+              "enum": [
+                "thread/mcpTask/stop"
+              ],
+              "title": "Thread/mcpTask/stopRequestMethod",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/definitions/ThreadMcpTaskStopParams"
+            }
+          },
+          "required": [
+            "id",
+            "method",
+            "params"
+          ],
+          "title": "Thread/mcpTask/stopRequest",
+          "type": "object"
+        },
+        {
+          "properties": {
+            "id": {
+              "$ref": "#/definitions/RequestId"
+            },
+            "method": {
+              "enum": [
                 "thread/rewind"
               ],
               "title": "Thread/rewindRequestMethod",
@@ -8561,6 +8633,115 @@
       "title": "McpServerToolCallResponse",
       "type": "object"
     },
+    "McpTask": {
+      "properties": {
+        "argumentsPreview": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "endedAtMs": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "isBackgrounded": {
+          "type": "boolean"
+        },
+        "outputFile": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "progress": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "progressMessage": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "resultPreview": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "server": {
+          "type": "string"
+        },
+        "startedAtMs": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "status": {
+          "$ref": "#/definitions/McpTaskStatus"
+        },
+        "taskId": {
+          "type": "string"
+        },
+        "tool": {
+          "type": "string"
+        },
+        "total": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "isBackgrounded",
+        "server",
+        "startedAtMs",
+        "status",
+        "taskId",
+        "tool"
+      ],
+      "type": "object"
+    },
+    "McpTaskStatus": {
+      "enum": [
+        "running",
+        "completed",
+        "failed",
+        "killed"
+      ],
+      "type": "string"
+    },
+    "McpTaskUpdatedNotification": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "properties": {
+        "task": {
+          "$ref": "#/definitions/McpTask"
+        },
+        "threadId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "task",
+        "threadId"
+      ],
+      "title": "McpTaskUpdatedNotification",
+      "type": "object"
+    },
     "McpToolCallAppContext": {
       "properties": {
         "actionName": {
@@ -12586,6 +12767,26 @@
           "properties": {
             "method": {
               "enum": [
+                "thread/mcpTask/updated"
+              ],
+              "title": "Thread/mcpTask/updatedNotificationMethod",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/definitions/McpTaskUpdatedNotification"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "title": "Thread/mcpTask/updatedNotification",
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "enum": [
                 "item/subagentToolCall/progress"
               ],
               "title": "Item/subagentToolCall/progressNotificationMethod",
@@ -16000,6 +16201,117 @@
         "data"
       ],
       "title": "ThreadLoadedListResponse",
+      "type": "object"
+    },
+    "ThreadMcpTaskListParams": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "properties": {
+        "threadId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId"
+      ],
+      "title": "ThreadMcpTaskListParams",
+      "type": "object"
+    },
+    "ThreadMcpTaskListResponse": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "properties": {
+        "tasks": {
+          "items": {
+            "$ref": "#/definitions/McpTask"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "tasks"
+      ],
+      "title": "ThreadMcpTaskListResponse",
+      "type": "object"
+    },
+    "ThreadMcpTaskReadParams": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "properties": {
+        "maxBytes": {
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "taskId": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "taskId",
+        "threadId"
+      ],
+      "title": "ThreadMcpTaskReadParams",
+      "type": "object"
+    },
+    "ThreadMcpTaskReadResponse": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "properties": {
+        "output": {
+          "type": "string"
+        },
+        "task": {
+          "$ref": "#/definitions/McpTask"
+        },
+        "totalBytes": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "output",
+        "task",
+        "totalBytes",
+        "truncated"
+      ],
+      "title": "ThreadMcpTaskReadResponse",
+      "type": "object"
+    },
+    "ThreadMcpTaskStopParams": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "properties": {
+        "taskId": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "taskId",
+        "threadId"
+      ],
+      "title": "ThreadMcpTaskStopParams",
+      "type": "object"
+    },
+    "ThreadMcpTaskStopResponse": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "properties": {
+        "stopped": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "stopped"
+      ],
+      "title": "ThreadMcpTaskStopResponse",
       "type": "object"
     },
     "ThreadMemoryMode": {

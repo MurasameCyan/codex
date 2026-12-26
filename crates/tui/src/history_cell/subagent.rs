@@ -432,20 +432,163 @@ impl SubagentCell {
 }
 
 impl HistoryCell for SubagentCell {
-    fn display_lines(&self, _width: u16) -> Vec<Line<'static>> {
-        if self.entries.len() == 1 {
+    fn display_lines(&self, width: u16) -> Vec<Line<'static>> {
+        let raw = if self.entries.len() == 1 {
             self.render_single(&self.entries[0])
         } else {
             self.render_group()
+        };
+        let wrap_width = usize::from(width.max(1));
+        raw.into_iter()
+            .flat_map(|line| {
+                adaptive_wrap_line(
+                    &line,
+                    RtOptions::new(wrap_width)
+                        .initial_indent("".into())
+                        .subsequent_indent("    ".into()),
+                )
+                .into_iter()
+                .map(|wrapped| line_to_static(&wrapped))
+                .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    fn transcript_lines(&self, width: u16) -> Vec<Line<'static>> {
+        let mut lines = Vec::new();
+        let wrap_width = usize::from(width).saturating_sub(4).max(1);
+        let multiple = self.entries.len() > 1;
+        for (idx, entry) in self.entries.iter().enumerate() {
+            if idx > 0 {
+                lines.push(Line::from(""));
+            }
+            let bullet = self.bullet_span(
+                entry.is_running(),
+                entry.status == SubagentToolCallStatus::Failed,
+                entry.status == SubagentToolCallStatus::Completed,
+            );
+            let mut header_spans = vec![
+                bullet,
+                " ".into(),
+                sanitize_inline(&entry.header_label()).bold(),
+                " · ".dim(),
+            ];
+            header_spans.extend(entry.status_summary_spans());
+            let header_line = Line::from(header_spans);
+            let wrapped_header = adaptive_wrap_line(
+                &header_line,
+                RtOptions::new(usize::from(width.max(1)))
+                    .initial_indent("".into())
+                    .subsequent_indent("  ".into()),
+            );
+            lines.extend(wrapped_header.iter().map(line_to_static));
+
+            if let Some(preview) = entry
+                .result_preview
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+            {
+                let label = if multiple {
+                    format!("{}: {preview}", sanitize_inline(&entry.header_label()))
+                } else {
+                    preview.to_string()
+                };
+                let preview_line = Line::from(label.dim());
+                let wrapped = adaptive_wrap_line(
+                    &preview_line,
+                    RtOptions::new(wrap_width)
+                        .initial_indent("".into())
+                        .subsequent_indent("".into()),
+                );
+                lines.extend(prefix_lines(
+                    wrapped.iter().map(line_to_static).collect(),
+                    "  └ ".dim(),
+                    "    ".into(),
+                ));
+            }
+            if let Some(err) = entry.error.as_deref().filter(|s| !s.trim().is_empty()) {
+                let err_line = Line::from(format!("Error: {err}").red());
+                let wrapped = adaptive_wrap_line(
+                    &err_line,
+                    RtOptions::new(wrap_width)
+                        .initial_indent("".into())
+                        .subsequent_indent("".into()),
+                );
+                lines.extend(prefix_lines(
+                    wrapped.iter().map(line_to_static).collect(),
+                    "  └ ".dim(),
+                    "    ".into(),
+                ));
+            }
         }
+        lines
     }
 
     fn raw_lines(&self) -> Vec<Line<'static>> {
         plain_lines(self.display_lines(u16::MAX))
     }
 
+    fn tool_activity(&self) -> Option<ToolActivity> {
+        let count = self.entries.len();
+        (count > 0).then_some(ToolActivity {
+            call_count: count,
+            subagents: count,
+            ..ToolActivity::default()
+        })
+    }
+
+    fn tool_group_preview_lines(&self) -> Vec<Line<'static>> {
+        self.entries
+            .iter()
+            .map(|entry| {
+                let mut spans = vec![
+                    "Agent".cyan(),
+                    " ".into(),
+                    sanitize_inline(&entry.header_label()).into(),
+                ];
+                if let Some(activity) = entry
+                    .last_activity
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    spans.extend([
+                        " · ".dim(),
+                        truncate_text(&sanitize_inline(activity), /*max_graphemes*/ 60).dim(),
+                    ]);
+                }
+                spans.into()
+            })
+            .collect()
+    }
+
+    fn tool_group_previews(&self) -> Vec<ToolPreview> {
+        self.entries
+            .iter()
+            .zip(self.tool_group_preview_lines())
+            .map(|(entry, line)| ToolPreview {
+                line,
+                running: entry.is_running(),
+                completed_at: entry.completed_at,
+            })
+            .collect()
+    }
+
     fn tool_group_preview_is_active(&self) -> bool {
         self.has_running_entries()
+    }
+
+    fn tool_render_state(&self, now: Instant) -> ToolRenderState {
+        ToolRenderState {
+            running: self.has_running_entries(),
+            next_expiry: self
+                .entries
+                .iter()
+                .filter_map(|entry| entry.completed_at)
+                .map(|at| at + TOOL_COMPLETION_RETENTION)
+                .filter(|at| *at > now)
+                .min(),
+            ..ToolRenderState::default()
+        }
     }
 
     fn transcript_animation_tick(&self) -> Option<u64> {

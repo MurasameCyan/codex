@@ -863,8 +863,41 @@ async fn start_server_task(
         auth_changes,
         catalog_item_limit,
     } = params;
+    let progress_tx_event = tx_event.clone();
     let send_elicitation =
         elicitation_requests.make_sender(server_name.clone(), tx_event, &client_mcp_extensions);
+    if let Some(progress_tx) = progress_tx_event {
+        client.set_progress_handler(Arc::new(move |params| {
+            let call_id = match params.progress_token.0 {
+                rmcp::model::NumberOrString::String(s) => s.to_string(),
+                rmcp::model::NumberOrString::Number(n) => n.to_string(),
+            };
+            let message = params
+                .message
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| match params.total {
+                    Some(total) if total > 0.0 => {
+                        let pct = ((params.progress / total) * 100.0).clamp(0.0, 100.0);
+                        format!("{pct:.0}% ({:.0}/{total:.0})", params.progress)
+                    }
+                    _ => format!("Progress: {:.0}", params.progress),
+                });
+            let _ = progress_tx.try_send(Event {
+                id: String::new(),
+                msg: EventMsg::McpToolCallProgress(
+                    codex_protocol::protocol::McpToolCallProgressEvent {
+                        call_id,
+                        message,
+                        progress: Some(params.progress),
+                        total: params.total,
+                    },
+                ),
+            });
+        }));
+    }
     let mut params =
         mcp_initialize_request_params(client_elicitation_capability, client_mcp_extensions);
     if auth_changes.is_some() {

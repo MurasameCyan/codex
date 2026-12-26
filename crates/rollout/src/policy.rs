@@ -178,6 +178,8 @@ pub fn should_persist_event_msg(ev: &EventMsg, history_mode: ThreadHistoryMode) 
         | EventMsg::ReasoningRawContentDelta(_)
         | EventMsg::ImageGenerationBegin(_)
         | EventMsg::SubagentToolCallProgress(_)
-        | EventMsg::SubagentTaskUpdated(_) => false,
+        | EventMsg::SubagentTaskUpdated(_)
+        | EventMsg::McpToolCallProgress(_)
+        | EventMsg::McpTaskUpdated(_) => false,
     }
 }

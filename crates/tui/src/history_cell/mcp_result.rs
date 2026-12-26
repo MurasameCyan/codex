@@ -134,6 +134,16 @@ impl McpContentBlock {
             McpContentDisplay::Summary(summary) => summary.to_string(),
         }
     }
+
+    /// Returns the untruncated text/JSON payload for transcript (`Ctrl+T`) and expanded views.
+    pub(super) fn render_untruncated(&self) -> String {
+        match &self.display {
+            McpContentDisplay::Text(text) | McpContentDisplay::Json(text) => {
+                text.trim_end_matches('\n').to_string()
+            }
+            McpContentDisplay::Summary(summary) => summary.to_string(),
+        }
+    }
 }
 
 /// Fully decodes an MCP image before exposing the separate image-output marker.

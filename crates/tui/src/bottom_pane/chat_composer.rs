@@ -434,6 +434,7 @@ fn parent_owned_command_is_allowed(command: SlashCommand, args: &str) -> bool {
                 | SlashCommand::Statusline
                 | SlashCommand::Theme
                 | SlashCommand::Ps
+                | SlashCommand::Tasks
                 | SlashCommand::Stop
                 | SlashCommand::MemoryDrop
                 | SlashCommand::MemoryUpdate
@@ -3800,6 +3801,27 @@ impl ChatComposer {
         if key_hint::plain(KeyCode::Left).is_press(*key_event) && self.agents_navigation_available()
         {
             self.app_event_tx.send(AppEvent::OpenAgentsView);
+            return true;
+        }
+
+        let has_background_tasks = self.footer.background_tasks.total_background_count() > 0;
+        let tasks_shortcut_allowed = has_background_tasks
+            && self.has_focus
+            && self.draft.input_enabled
+            && !self.draft.is_bash_mode
+            && self.draft.textarea.vim_query().is_none()
+            && !self.is_in_paste_burst()
+            && !self.popup_active()
+            && !self.draft.textarea.is_vim_operator_pending();
+        if tasks_shortcut_allowed
+            && (key_hint::shift(KeyCode::Down).is_press(*key_event)
+                || (self.is_empty()
+                    && !self.history.is_navigating()
+                    && key_hint::plain(KeyCode::Down).is_press(*key_event)))
+        {
+            self.app_event_tx.send(AppEvent::OpenTasksView {
+                initial_tab: super::TasksViewTab::All,
+            });
             return true;
         }
 

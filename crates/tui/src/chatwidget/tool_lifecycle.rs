@@ -22,11 +22,19 @@ impl ChatWidget {
         self.request_redraw();
     }
 
-    pub(super) fn on_image_generation_begin(&mut self) {
+    pub(super) fn on_image_generation_begin(&mut self, call_id: String) {
         self.flush_answer_stream_with_separator();
         if self.bottom_pane.is_task_running() {
             self.bottom_pane.ensure_status_indicator();
         }
+        self.flush_active_cell();
+        self.transcript.active_cell =
+            Some(Box::new(history_cell::new_active_image_generation_call(
+                call_id,
+                self.local_settings.tui.animations,
+            )));
+        self.bump_active_cell_revision();
+        self.request_redraw();
     }
 
     pub(super) fn on_image_generation_end(
@@ -37,12 +45,35 @@ impl ChatWidget {
         saved_path: Option<AbsolutePathBuf>,
     ) {
         self.flush_answer_stream_with_separator();
-        self.add_to_history(history_cell::new_image_generation_call(
-            call_id,
-            &status,
-            revised_prompt,
-            saved_path,
-        ));
+        if let Some(shared) = self.transcript.running_tool_cells.remove(&call_id) {
+            if let Some(img) = shared
+                .lock()
+                .as_any_mut()
+                .downcast_mut::<history_cell::ImageGenerationCell>()
+            {
+                img.complete(status, revised_prompt, saved_path);
+            }
+            self.transcript.had_work_activity = true;
+            self.request_redraw();
+            return;
+        }
+        if let Some(cell) = self.transcript.active_cell.as_mut().and_then(|cell| {
+            cell.as_any_mut()
+                .downcast_mut::<history_cell::ImageGenerationCell>()
+        }) && cell.call_id() == call_id
+        {
+            cell.complete(status, revised_prompt, saved_path);
+            self.bump_active_cell_revision();
+            self.flush_active_cell();
+        } else {
+            self.add_to_history(history_cell::new_image_generation_call(
+                call_id,
+                &status,
+                revised_prompt,
+                saved_path,
+            ));
+        }
+        self.transcript.had_work_activity = true;
         self.request_redraw();
     }
 
@@ -72,12 +103,21 @@ impl ChatWidget {
 
     pub(super) fn on_web_search_begin(&mut self, call_id: String) {
         self.flush_answer_stream_with_separator();
-        self.flush_active_cell();
-        self.transcript.active_cell = Some(Box::new(history_cell::new_active_web_search_call(
-            call_id,
-            String::new(),
-            self.local_settings.tui.animations,
-        )));
+        if let Some(cell) = self
+            .transcript
+            .active_cell
+            .as_mut()
+            .and_then(|cell| cell.as_any_mut().downcast_mut::<WebSearchCell>())
+        {
+            cell.add_call(call_id, String::new(), /*action*/ None);
+        } else {
+            self.flush_active_cell();
+            self.transcript.active_cell = Some(Box::new(history_cell::new_active_web_search_call(
+                call_id,
+                String::new(),
+                self.local_settings.tui.animations,
+            )));
+        }
         self.bump_active_cell_revision();
         self.request_redraw();
     }
@@ -89,11 +129,9 @@ impl ChatWidget {
         action: codex_app_server_protocol::WebSearchAction,
     ) {
         self.flush_answer_stream_with_separator();
-        let mut handled = false;
         if let Some(shared) = self.transcript.running_tool_cells.remove(&call_id) {
             if let Some(search) = shared.lock().as_any_mut().downcast_mut::<WebSearchCell>() {
-                search.update(action, query);
-                search.complete();
+                search.complete_call(&call_id, action, query);
             }
             self.transcript.had_work_activity = true;
             self.request_redraw();
@@ -104,18 +142,30 @@ impl ChatWidget {
             .active_cell
             .as_mut()
             .and_then(|cell| cell.as_any_mut().downcast_mut::<WebSearchCell>())
-            && cell.call_id() == call_id
+            && cell.contains_call_id(&call_id)
         {
-            cell.update(action.clone(), query.clone());
-            cell.complete();
+            cell.complete_call(&call_id, action, query);
             self.bump_active_cell_revision();
-            self.flush_active_cell();
-            handled = true;
+            self.request_redraw();
+            self.transcript.had_work_activity = true;
+            return;
         }
 
-        if !handled {
-            self.add_to_history(history_cell::new_web_search_call(call_id, query, action));
+        if let Some(cell) = self
+            .transcript
+            .active_cell
+            .as_mut()
+            .and_then(|cell| cell.as_any_mut().downcast_mut::<WebSearchCell>())
+        {
+            cell.add_call(call_id.clone(), query.clone(), Some(action.clone()));
+            cell.complete_call(&call_id, action, query);
+            self.bump_active_cell_revision();
+            self.request_redraw();
+            self.transcript.had_work_activity = true;
+            return;
         }
+
+        self.add_to_history(history_cell::new_web_search_call(call_id, query, action));
         self.transcript.had_work_activity = true;
     }
 
@@ -361,7 +411,73 @@ impl ChatWidget {
         self.subagent_tasks
             .insert(task.agent_id.clone(), task.clone());
         self.sync_background_tasks_footer_state();
-        self.bottom_pane.update_agents_view_task(task);
+        self.bottom_pane.update_agents_view_task(task.clone());
+        self.bottom_pane.update_tasks_view_agent_task(task);
+        self.request_redraw();
+    }
+
+    pub(crate) fn on_mcp_tool_call_progress(
+        &mut self,
+        notification: codex_app_server_protocol::McpToolCallProgressNotification,
+    ) {
+        if let Some(cell) = self
+            .transcript
+            .active_cell
+            .as_mut()
+            .and_then(|c| c.as_any_mut().downcast_mut::<McpToolCallCell>())
+            && cell.call_id() == notification.item_id
+        {
+            cell.set_progress(notification.message.clone());
+            self.bump_active_cell_revision();
+        } else if let Some(shared) = self
+            .transcript
+            .running_tool_cells
+            .get(&notification.item_id)
+            .cloned()
+            && let Some(mcp) = shared.lock().as_any_mut().downcast_mut::<McpToolCallCell>()
+        {
+            mcp.set_progress(notification.message.clone());
+        }
+        if let Some(task) = self.mcp_tasks.get_mut(&notification.item_id) {
+            task.progress_message = Some(notification.message.clone());
+        }
+        self.bottom_pane
+            .update_tasks_view_mcp_progress(&notification.item_id, &notification.message);
+        self.request_redraw();
+    }
+
+    pub(crate) fn on_mcp_task_updated(
+        &mut self,
+        notification: codex_app_server_protocol::McpTaskUpdatedNotification,
+    ) {
+        let task = notification.task;
+        if task.is_backgrounded || task.status != codex_app_server_protocol::McpTaskStatus::Running
+        {
+            self.foreground_mcp_calls.remove(&task.task_id);
+        }
+        if task.is_backgrounded {
+            if let Some(cell) = self
+                .transcript
+                .active_cell
+                .as_mut()
+                .and_then(|c| c.as_any_mut().downcast_mut::<McpToolCallCell>())
+                && cell.call_id() == task.task_id
+            {
+                cell.mark_backgrounded();
+                self.bump_active_cell_revision();
+            } else if let Some(shared) = self
+                .transcript
+                .running_tool_cells
+                .get(&task.task_id)
+                .cloned()
+                && let Some(mcp) = shared.lock().as_any_mut().downcast_mut::<McpToolCallCell>()
+            {
+                mcp.mark_backgrounded();
+            }
+        }
+        self.mcp_tasks.insert(task.task_id.clone(), task.clone());
+        self.sync_background_tasks_footer_state();
+        self.bottom_pane.update_tasks_view_mcp_task(task);
         self.request_redraw();
     }
 
@@ -393,6 +509,8 @@ impl ChatWidget {
         if self.bottom_pane.is_task_running() {
             self.restore_status_indicator_after_modal();
         }
+        self.foreground_mcp_calls.insert(id.clone());
+        self.sync_background_tasks_footer_state();
         self.flush_active_cell();
         self.transcript.active_cell = Some(Box::new(history_cell::new_active_mcp_tool_call(
             id,
@@ -424,6 +542,8 @@ impl ChatWidget {
         else {
             return;
         };
+        self.foreground_mcp_calls.remove(&id);
+        self.sync_background_tasks_footer_state();
         let invocation = McpInvocation {
             server,
             tool,
@@ -445,20 +565,15 @@ impl ChatWidget {
         };
 
         if let Some(shared) = self.transcript.running_tool_cells.remove(&id) {
-            let extra = shared
-                .lock()
-                .as_any_mut()
-                .downcast_mut::<McpToolCallCell>()
-                .and_then(|cell| cell.complete(duration, result));
-            if let Some(extra) = extra {
-                self.add_boxed_history(extra);
+            if let Some(cell) = shared.lock().as_any_mut().downcast_mut::<McpToolCallCell>() {
+                cell.complete(duration, result);
             }
             self.transcript.had_work_activity = true;
             self.request_redraw();
             return;
         }
 
-        let extra_cell = match self
+        match self
             .transcript
             .active_cell
             .as_mut()
@@ -472,16 +587,12 @@ impl ChatWidget {
                     invocation,
                     self.local_settings.tui.animations,
                 );
-                let extra_cell = cell.complete(duration, result);
+                cell.complete(duration, result);
                 self.transcript.active_cell = Some(Box::new(cell));
-                extra_cell
             }
-        };
+        }
 
         self.flush_active_cell();
-        if let Some(extra) = extra_cell {
-            self.add_boxed_history(extra);
-        }
         // Mark that actual work was done (MCP tool call)
         self.transcript.had_work_activity = true;
     }

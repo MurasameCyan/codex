@@ -387,6 +387,9 @@ pub struct CancellableEventStreamRequest {
     pub notifications: crate::EventNotificationReceiver,
 }
 
+/// Callback invoked whenever an MCP server emits a `notifications/progress` notification.
+pub type SendProgress = Arc<dyn Fn(rmcp::model::ProgressNotificationParam) + Send + Sync>;
+
 /// MCP client implemented on top of the official `rmcp` SDK.
 /// https://github.com/modelcontextprotocol/rust-sdk
 pub struct RmcpClient {
@@ -397,9 +400,18 @@ pub struct RmcpClient {
     initialize_context: Mutex<Option<InitializeContext>>,
     session_recovery_lock: Semaphore,
     elicitation_pause_state: ElicitationPauseState,
+    progress_handler: Arc<StdMutex<Option<SendProgress>>>,
 }
 
 impl RmcpClient {
+    /// Registers an optional callback invoked when the MCP server sends progress notifications.
+    pub fn set_progress_handler(&self, handler: SendProgress) {
+        *self
+            .progress_handler
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(handler);
+    }
+
     /// Returns the protocol compatibility policy captured when this client was created.
     pub fn protocol_mode(&self) -> McpProtocolMode {
         self.protocol_mode
@@ -423,6 +435,7 @@ impl RmcpClient {
             initialize_context: Mutex::new(None),
             session_recovery_lock: Semaphore::new(/*permits*/ 1),
             elicitation_pause_state: ElicitationPauseState::new(),
+            progress_handler: Arc::new(StdMutex::new(None)),
         })
     }
 
@@ -496,6 +509,7 @@ impl RmcpClient {
             initialize_context: Mutex::new(None),
             session_recovery_lock: Semaphore::new(/*permits*/ 1),
             elicitation_pause_state: ElicitationPauseState::new(),
+            progress_handler: Arc::new(StdMutex::new(None)),
         })
     }
 
@@ -598,6 +612,7 @@ impl RmcpClient {
             initialize_context: Mutex::new(None),
             session_recovery_lock: Semaphore::new(/*permits*/ 1),
             elicitation_pause_state: ElicitationPauseState::new(),
+            progress_handler: Arc::new(StdMutex::new(None)),
         })
     }
 
@@ -614,6 +629,7 @@ impl RmcpClient {
             params.clone(),
             send_elicitation,
             self.elicitation_pause_state.clone(),
+            Arc::clone(&self.progress_handler),
         );
         let pending_transport = {
             let mut guard = self.state.lock().await;

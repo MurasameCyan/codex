@@ -1098,6 +1098,11 @@ impl MessageProcessor {
                     .thread_background_terminals_list(params)
                     .await
             }
+            ClientRequest::ThreadBackgroundTerminalsRead { params, .. } => {
+                self.thread_processor
+                    .thread_background_terminals_read(params)
+                    .await
+            }
             ClientRequest::ThreadBackgroundTerminalsTerminate { params, .. } => {
                 self.thread_processor
                     .thread_background_terminals_terminate(params)
@@ -1116,6 +1121,15 @@ impl MessageProcessor {
             }
             ClientRequest::ThreadSubagentStop { params, .. } => {
                 self.thread_processor.thread_subagent_stop(params).await
+            }
+            ClientRequest::ThreadMcpTaskList { params, .. } => {
+                self.thread_processor.thread_mcp_task_list(params).await
+            }
+            ClientRequest::ThreadMcpTaskRead { params, .. } => {
+                self.thread_processor.thread_mcp_task_read(params).await
+            }
+            ClientRequest::ThreadMcpTaskStop { params, .. } => {
+                self.thread_processor.thread_mcp_task_stop(params).await
             }
             ClientRequest::ThreadRewind { params, .. } => {
                 self.thread_processor

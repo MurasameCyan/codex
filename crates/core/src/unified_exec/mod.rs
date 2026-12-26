@@ -217,6 +217,7 @@ struct ProcessEntry {
     network_approval: Option<DeferredNetworkApproval>,
     session: Weak<Session>,
     last_used: tokio::time::Instant,
+    started_at_ms: i64,
 }
 
 #[cfg(test)]

@@ -218,6 +218,11 @@ impl ChatWidget {
             });
         }
         self.sync_background_tasks_footer_state();
+        if self.has_active_tasks_view() {
+            let shells = self.cached_background_terminals();
+            self.bottom_pane.update_tasks_view_shells(shells);
+            self.app_event_tx.send(AppEvent::RefreshBackgroundTasks);
+        }
     }
 
     pub(super) fn track_unified_exec_process_end(
@@ -230,23 +235,31 @@ impl ChatWidget {
             .retain(|process| process.key != key && process.call_id != call_id);
         self.foreground_unified_exec_calls.remove(call_id);
         self.sync_background_tasks_footer_state();
+        if self.has_active_tasks_view() {
+            let shells = self.cached_background_terminals();
+            self.bottom_pane.update_tasks_view_shells(shells);
+            self.app_event_tx.send(AppEvent::RefreshBackgroundTasks);
+        }
     }
 
     pub(super) fn can_background_foreground_command(&self) -> bool {
         self.bottom_pane.is_task_running()
             && (!self.foreground_unified_exec_calls.is_empty()
-                || !self.foreground_subagent_calls.is_empty())
+                || !self.foreground_subagent_calls.is_empty()
+                || !self.foreground_mcp_calls.is_empty())
             && !crate::bottom_pane::is_background_tasks_disabled()
     }
 
     pub(super) fn clear_foreground_unified_exec_calls(&mut self) {
         if self.foreground_unified_exec_calls.is_empty()
             && self.foreground_subagent_calls.is_empty()
+            && self.foreground_mcp_calls.is_empty()
         {
             return;
         }
         self.foreground_unified_exec_calls.clear();
         self.foreground_subagent_calls.clear();
+        self.foreground_mcp_calls.clear();
         self.sync_background_tasks_footer_state();
     }
 
@@ -268,36 +281,64 @@ impl ChatWidget {
                     && task.is_backgrounded
             })
             .count();
+        let background_mcp_count = self
+            .mcp_tasks
+            .values()
+            .filter(|task| {
+                task.status == codex_app_server_protocol::McpTaskStatus::Running
+                    && task.is_backgrounded
+            })
+            .count();
         let can_background_foreground = self.can_background_foreground_command();
         self.bottom_pane.set_background_tasks_footer_state(
             crate::bottom_pane::BackgroundTasksFooterState {
                 background_terminal_count,
                 background_agent_count,
+                background_mcp_count,
                 can_background_foreground,
             },
         );
     }
 
     pub(crate) fn on_foreground_commands_backgrounded(&mut self, backgrounded: u32) {
+        let captured = self.pending_background_kinds.take();
         if backgrounded == 0 {
             return;
         }
-        let had_agents = !self.foreground_subagent_calls.is_empty();
-        let had_shells = !self.foreground_unified_exec_calls.is_empty();
+        let (had_shells, had_agents, had_mcp) = captured.unwrap_or((
+            !self.foreground_unified_exec_calls.is_empty(),
+            !self.foreground_subagent_calls.is_empty(),
+            !self.foreground_mcp_calls.is_empty(),
+        ));
         self.foreground_unified_exec_calls.clear();
         self.foreground_subagent_calls.clear();
+        self.foreground_mcp_calls.clear();
         self.sync_background_tasks_footer_state();
-        let label = match (had_shells, had_agents, backgrounded) {
-            (false, true, 1) => "Moved agent to background (/agents to inspect)".to_string(),
-            (false, true, n) => format!("Moved {n} agents to background (/agents to inspect)"),
-            (true, true, n) => {
-                format!("Moved {n} tasks to background (/agents or /ps to inspect)")
+        let kinds = usize::from(had_shells) + usize::from(had_agents) + usize::from(had_mcp);
+        let label = if kinds > 1 {
+            format!("Moved {backgrounded} tasks to background (/tasks or ↓ to manage)")
+        } else if had_agents {
+            if backgrounded == 1 {
+                "Moved agent to background (/tasks or ↓ to manage)".to_string()
+            } else {
+                format!("Moved {backgrounded} agents to background (/tasks or ↓ to manage)")
             }
-            (_, _, 1) => "Moved command to background (/ps to inspect)".to_string(),
-            (_, _, n) => format!("Moved {n} commands to background (/ps to inspect)"),
+        } else if had_mcp {
+            if backgrounded == 1 {
+                "Moved MCP task to background (/tasks or ↓ to manage)".to_string()
+            } else {
+                format!("Moved {backgrounded} MCP tasks to background (/tasks or ↓ to manage)")
+            }
+        } else if backgrounded == 1 {
+            "Moved command to background (/tasks or ↓ to manage)".to_string()
+        } else {
+            format!("Moved {backgrounded} commands to background (/tasks or ↓ to manage)")
         };
         self.bottom_pane
             .show_footer_flash(Line::from(label).cyan(), Duration::from_secs(3));
+        if self.has_active_tasks_view() {
+            self.app_event_tx.send(AppEvent::RefreshBackgroundTasks);
+        }
     }
 
     /// Record recent stdout/stderr lines for `/ps` output.
@@ -311,18 +352,23 @@ impl ChatWidget {
         };
 
         let text = String::from_utf8_lossy(chunk);
-        for line in text
+        let new_lines: Vec<String> = text
             .lines()
             .map(str::trim_end)
             .filter(|line| !line.is_empty())
-        {
-            process.recent_chunks.push(line.to_string());
-        }
+            .map(str::to_string)
+            .collect();
+        let process_key = process.key.clone();
+        process.recent_chunks.extend(new_lines.iter().cloned());
 
         const MAX_RECENT_CHUNKS: usize = 3;
         if process.recent_chunks.len() > MAX_RECENT_CHUNKS {
             let drop_count = process.recent_chunks.len() - MAX_RECENT_CHUNKS;
             process.recent_chunks.drain(0..drop_count);
+        }
+        if !new_lines.is_empty() && self.has_active_tasks_view() {
+            self.bottom_pane
+                .append_tasks_view_shell_output(&process_key, &new_lines);
         }
     }
 

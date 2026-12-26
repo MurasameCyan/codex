@@ -1173,9 +1173,31 @@ pub struct ThreadBackgroundTerminal {
     pub process_id: String,
     pub command: String,
     pub cwd: LegacyAppPathString,
+    pub output_file: Option<String>,
+    pub started_at_ms: Option<i64>,
     pub os_pid: Option<u32>,
     pub cpu_percent: Option<f64>,
     pub rss_kb: Option<u64>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct ThreadBackgroundTerminalsReadParams {
+    pub thread_id: String,
+    pub process_id: String,
+    #[ts(optional = nullable)]
+    pub max_bytes: Option<u32>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct ThreadBackgroundTerminalsReadResponse {
+    pub terminal: ThreadBackgroundTerminal,
+    pub output: String,
+    pub total_bytes: u64,
+    pub truncated: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
@@ -1281,6 +1303,126 @@ pub struct ThreadSubagentStopParams {
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]
 pub struct ThreadSubagentStopResponse {
+    pub stopped: bool,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub enum McpTaskStatus {
+    Running,
+    Completed,
+    Failed,
+    Killed,
+}
+
+impl From<codex_protocol::protocol::McpTaskStatus> for McpTaskStatus {
+    fn from(value: codex_protocol::protocol::McpTaskStatus) -> Self {
+        match value {
+            codex_protocol::protocol::McpTaskStatus::Running => Self::Running,
+            codex_protocol::protocol::McpTaskStatus::Completed => Self::Completed,
+            codex_protocol::protocol::McpTaskStatus::Failed => Self::Failed,
+            codex_protocol::protocol::McpTaskStatus::Killed => Self::Killed,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct McpTask {
+    pub task_id: String,
+    pub server: String,
+    pub tool: String,
+    pub arguments_preview: Option<String>,
+    pub status: McpTaskStatus,
+    pub is_backgrounded: bool,
+    pub started_at_ms: i64,
+    pub ended_at_ms: Option<i64>,
+    pub progress: Option<f64>,
+    pub total: Option<f64>,
+    pub progress_message: Option<String>,
+    pub result_preview: Option<String>,
+    pub error: Option<String>,
+    pub output_file: Option<String>,
+}
+
+impl From<codex_protocol::protocol::McpTaskSnapshot> for McpTask {
+    fn from(value: codex_protocol::protocol::McpTaskSnapshot) -> Self {
+        Self {
+            task_id: value.task_id,
+            server: value.server,
+            tool: value.tool,
+            arguments_preview: value.arguments_preview,
+            status: value.status.into(),
+            is_backgrounded: value.is_backgrounded,
+            started_at_ms: value.started_at_ms,
+            ended_at_ms: value.ended_at_ms,
+            progress: value.progress,
+            total: value.total,
+            progress_message: value.progress_message,
+            result_preview: value.result_preview,
+            error: value.error,
+            output_file: value.output_file,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct McpTaskUpdatedNotification {
+    pub thread_id: String,
+    pub task: McpTask,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct ThreadMcpTaskListParams {
+    pub thread_id: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct ThreadMcpTaskListResponse {
+    pub tasks: Vec<McpTask>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct ThreadMcpTaskReadParams {
+    pub thread_id: String,
+    pub task_id: String,
+    #[ts(optional = nullable)]
+    pub max_bytes: Option<u32>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct ThreadMcpTaskReadResponse {
+    pub task: McpTask,
+    pub output: String,
+    pub total_bytes: u64,
+    pub truncated: bool,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct ThreadMcpTaskStopParams {
+    pub thread_id: String,
+    pub task_id: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct ThreadMcpTaskStopResponse {
     pub stopped: bool,
 }
 

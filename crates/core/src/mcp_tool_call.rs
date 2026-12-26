@@ -263,9 +263,10 @@ pub(crate) async fn handle_mcp_tool_call(
             | ReviewDecision::NetworkPolicyAmendment { .. }) => {
                 return handle_approved_mcp_tool_call(
                     &sess,
-                    step_context.as_ref(),
-                    &call_id,
-                    originating_item_id.as_ref(),
+                    Arc::clone(step_context),
+                    cancellation_token,
+                    call_id,
+                    originating_item_id,
                     invocation,
                     prepared_call,
                     metadata,
@@ -337,9 +338,10 @@ pub(crate) async fn handle_mcp_tool_call(
 
     handle_approved_mcp_tool_call(
         &sess,
-        step_context.as_ref(),
-        &call_id,
-        originating_item_id.as_ref(),
+        Arc::clone(step_context),
+        cancellation_token,
+        call_id,
+        originating_item_id,
         invocation,
         prepared_call,
         metadata,
@@ -400,173 +402,523 @@ impl McpToolCallItemMetadata {
 )]
 async fn handle_approved_mcp_tool_call(
     sess: &Arc<Session>,
-    step_context: &StepContext,
-    call_id: &str,
-    originating_item_id: Option<&ResponseItemId>,
+    step_context: Arc<StepContext>,
+    cancellation_token: &CancellationToken,
+    call_id: String,
+    originating_item_id: Option<ResponseItemId>,
     invocation: McpInvocation,
     prepared_call: PreparedMcpCall,
     metadata: McpToolApprovalMetadata,
     item_metadata: McpToolCallItemMetadata,
     approval_application: McpToolApprovalApplication,
 ) -> HandledMcpToolCall {
-    let turn_context = step_context.turn.as_ref();
+    let turn_context = Arc::clone(&step_context.turn);
     let server = invocation.server.clone();
     let tool_name = invocation.tool.clone();
     let arguments_value = invocation.arguments.clone();
-    let connector_id = metadata.connector_id.as_deref();
-    let connector_name = metadata.connector_name.as_deref();
+    let arguments_preview = arguments_value.as_ref().map(serde_json::Value::to_string);
+    let connector_id = metadata.connector_id.clone();
+    let connector_name = metadata.connector_name.clone();
     let server_origin = prepared_call.server_origin().map(str::to_string);
 
     let start = Instant::now();
-    let mut tool_input = arguments_value
+    let initial_tool_input = arguments_value
         .clone()
         .unwrap_or_else(|| JsonValue::Object(serde_json::Map::new()));
-    let result = async {
+
+    let registered = sess
+        .services
+        .mcp_background_tasks
+        .register_running(
+            call_id.clone(),
+            server.clone(),
+            tool_name.clone(),
+            arguments_preview,
+        )
+        .await;
+
+    let spawn_sess = Arc::clone(sess);
+    let spawn_step_context = Arc::clone(&step_context);
+    let spawn_call_id = call_id.clone();
+    let spawn_invocation = invocation.clone();
+    let spawn_item_metadata = item_metadata.clone();
+    let spawn_server = server.clone();
+    let spawn_tool_name = tool_name.clone();
+    let spawn_connector_id = connector_id.clone();
+    let spawn_connector_name = connector_name.clone();
+    let spawn_server_origin = server_origin.clone();
+    let mut spawn_tool_input = initial_tool_input.clone();
+
+    let mut call_handle = tokio::spawn(async move {
+        let turn_context = spawn_step_context.turn.as_ref();
         let result = async {
-            let mut result = prepared_call
-                .call_with_preparation(/*requested_timeout*/ None, || async {
-                    if let McpToolApprovalApplication::Apply { decision, policy } =
-                        &approval_application
-                    {
-                        let session_approval_key = session_mcp_tool_approval_key(
-                            &invocation,
-                            Some(&metadata),
-                            policy.mode,
-                        );
-                        let persistent_approval_key = if policy.allow_persistent {
-                            persistent_mcp_tool_approval_key(
-                                &invocation,
+            let result = async {
+                let mut result = prepared_call
+                    .call_with_preparation(/*requested_timeout*/ None, || async {
+                        if let McpToolApprovalApplication::Apply { decision, policy } =
+                            &approval_application
+                        {
+                            let session_approval_key = session_mcp_tool_approval_key(
+                                &spawn_invocation,
                                 Some(&metadata),
                                 policy.mode,
+                            );
+                            let persistent_approval_key = if policy.allow_persistent {
+                                persistent_mcp_tool_approval_key(
+                                    &spawn_invocation,
+                                    Some(&metadata),
+                                    policy.mode,
+                                )
+                            } else {
+                                None
+                            };
+                            apply_mcp_tool_approval_decision(
+                                &spawn_sess,
+                                turn_context,
+                                decision,
+                                session_approval_key,
+                                persistent_approval_key,
                             )
-                        } else {
-                            None
-                        };
-                        apply_mcp_tool_approval_decision(
-                            sess,
+                            .await;
+                        }
+                        maybe_mark_thread_memory_mode_polluted(
+                            &spawn_sess,
                             turn_context,
-                            decision,
-                            session_approval_key,
-                            persistent_approval_key,
+                            &prepared_call,
                         )
                         .await;
+                        let hosted_upload = spawn_item_metadata
+                            .connector_id
+                            .as_ref()
+                            .zip(spawn_item_metadata.action_name.as_ref())
+                            .map(|(connector_id, action_name)| HostedFileUploadContext {
+                                connector_id: connector_id.clone(),
+                                action_name: action_name.clone(),
+                                model: turn_context.model_info().slug.clone(),
+                            });
+                        let rewritten_arguments = rewrite_mcp_tool_arguments_for_openai_files(
+                            &spawn_sess,
+                            &spawn_step_context,
+                            arguments_value,
+                            metadata.openai_file_input_optional_fields.as_ref(),
+                            hosted_upload.as_ref(),
+                        )
+                        .await
+                        .map_err(anyhow::Error::msg)?;
+                        if let Some(rewritten_arguments) = rewritten_arguments.as_ref() {
+                            spawn_tool_input = rewritten_arguments.clone();
+                        }
+                        let request_meta = build_mcp_tool_call_request_meta(
+                            &spawn_step_context,
+                            &spawn_server,
+                            &spawn_call_id,
+                            Some(&metadata),
+                        );
+                        let request_meta = with_mcp_tool_call_ids_meta(
+                            request_meta,
+                            &spawn_sess.thread_id.to_string(),
+                            originating_item_id.as_ref(),
+                        );
+                        let request_meta =
+                            with_mcp_progress_token_meta(request_meta, &spawn_call_id);
+                        let request_meta = augment_mcp_tool_request_meta_with_sandbox_state(
+                            &spawn_step_context,
+                            &prepared_call,
+                            request_meta,
+                        )
+                        .await?;
+                        let mcp_call_trace = spawn_sess
+                            .services
+                            .rollout_thread_trace
+                            .start_mcp_call_trace(&spawn_call_id);
+                        Ok((
+                            rewritten_arguments,
+                            mcp_call_trace.add_request_meta(request_meta),
+                        ))
+                    })
+                    .await
+                    .map_err(|error| format!("tool call error: {error:?}"))?;
+                let mcp_tool = McpToolContext::from_prepared_call(
+                    &prepared_call,
+                    turn_context.config.mcp_servers.get().get(&spawn_server),
+                );
+                process_mcp_tool_result(
+                    &spawn_sess,
+                    turn_context,
+                    &spawn_call_id,
+                    &mcp_tool,
+                    &spawn_tool_input,
+                    &mut result,
+                )
+                .await;
+                sanitize_mcp_tool_result_for_model(
+                    &turn_context.model_info().input_modalities,
+                    Ok(result),
+                )
+            }
+            .await;
+            record_mcp_result_span_telemetry(&Span::current(), &result);
+            result
+        }
+        .instrument(mcp_tool_call_span(
+            &spawn_sess,
+            turn_context,
+            McpToolCallSpanFields {
+                server_name: &spawn_server,
+                tool_name: &spawn_tool_name,
+                call_id: &spawn_call_id,
+                server_origin: spawn_server_origin.as_deref(),
+                connector_id: spawn_connector_id.as_deref(),
+                connector_name: spawn_connector_name.as_deref(),
+            },
+        ))
+        .await;
+        (result, spawn_tool_input)
+    });
+
+    enum McpCallRaceOutcome {
+        Completed(Result<(Result<CallToolResult, String>, JsonValue), tokio::task::JoinError>),
+        Stopped,
+        Backgrounded,
+    }
+
+    let race_outcome = tokio::select! {
+        biased;
+        _ = cancellation_token.cancelled() => McpCallRaceOutcome::Stopped,
+        _ = registered.abort_token.cancelled() => McpCallRaceOutcome::Stopped,
+        _ = registered.background_token.cancelled() => McpCallRaceOutcome::Backgrounded,
+        joined = &mut call_handle => McpCallRaceOutcome::Completed(joined),
+    };
+
+    match race_outcome {
+        McpCallRaceOutcome::Backgrounded => {
+            let bg_sess = Arc::clone(sess);
+            let bg_turn = Arc::clone(&turn_context);
+            let bg_call_id = call_id.clone();
+            let bg_invocation = invocation.clone();
+            let bg_item_metadata = item_metadata.clone();
+            let bg_server = server.clone();
+            let bg_tool_name = tool_name.clone();
+            let bg_connector_id = connector_id.clone();
+            let bg_connector_name = connector_name.clone();
+            let bg_abort = registered.abort_token.clone();
+            let bg_shutdown = registered.shutdown_token.clone();
+
+            tokio::spawn(async move {
+                let (outcome, was_killed) = tokio::select! {
+                    biased;
+                    _ = bg_shutdown.cancelled() => {
+                        call_handle.abort();
+                        return;
                     }
-                    maybe_mark_thread_memory_mode_polluted(sess, turn_context, &prepared_call)
-                        .await;
-                    let hosted_upload = item_metadata
-                        .connector_id
-                        .as_ref()
-                        .zip(item_metadata.action_name.as_ref())
-                        .map(|(connector_id, action_name)| HostedFileUploadContext {
-                            connector_id: connector_id.clone(),
-                            action_name: action_name.clone(),
-                            model: turn_context.model_info().slug.clone(),
-                        });
-                    let rewritten_arguments = rewrite_mcp_tool_arguments_for_openai_files(
-                        sess,
-                        step_context,
-                        arguments_value,
-                        metadata.openai_file_input_optional_fields.as_ref(),
-                        hosted_upload.as_ref(),
+                    _ = bg_abort.cancelled() => {
+                        call_handle.abort();
+                        (Err("MCP tool call was stopped by user".to_string()), true)
+                    }
+                    joined = &mut call_handle => match joined {
+                        Ok((result, _)) => (result, false),
+                        Err(err) => (Err(format!("background MCP task panicked: {err}")), false),
+                    },
+                };
+
+                if bg_shutdown.is_cancelled() {
+                    return;
+                }
+
+                let duration = start.elapsed();
+                let (task_status, notif_status, result_text, error_text) = if was_killed {
+                    (
+                        codex_protocol::protocol::McpTaskStatus::Killed,
+                        crate::context::BackgroundTaskNotificationStatus::Killed,
+                        None,
+                        Some("MCP tool call was stopped by user".to_string()),
+                    )
+                } else {
+                    match &outcome {
+                        Ok(call_result) if call_result.is_error == Some(true) => {
+                            let text = format_mcp_call_result_plain_text(call_result);
+                            (
+                                codex_protocol::protocol::McpTaskStatus::Failed,
+                                crate::context::BackgroundTaskNotificationStatus::Failed,
+                                Some(text.clone()),
+                                Some(text),
+                            )
+                        }
+                        Ok(call_result) => {
+                            let text = format_mcp_call_result_plain_text(call_result);
+                            (
+                                codex_protocol::protocol::McpTaskStatus::Completed,
+                                crate::context::BackgroundTaskNotificationStatus::Completed,
+                                Some(text),
+                                None,
+                            )
+                        }
+                        Err(err) => (
+                            codex_protocol::protocol::McpTaskStatus::Failed,
+                            crate::context::BackgroundTaskNotificationStatus::Failed,
+                            None,
+                            Some(err.clone()),
+                        ),
+                    }
+                };
+
+                let disk_payload = result_text
+                    .as_deref()
+                    .or(error_text.as_deref())
+                    .unwrap_or_default();
+                let output_file = if !was_killed && !disk_payload.is_empty() {
+                    crate::mcp_background_tasks::write_mcp_task_output(
+                        &bg_turn.config.codex_home,
+                        &bg_sess.thread_id.to_string(),
+                        &bg_call_id,
+                        disk_payload,
                     )
                     .await
-                    .map_err(anyhow::Error::msg)?;
-                    if let Some(rewritten_arguments) = rewritten_arguments.as_ref() {
-                        tool_input = rewritten_arguments.clone();
-                    }
-                    let request_meta = build_mcp_tool_call_request_meta(
-                        step_context,
-                        &server,
-                        call_id,
-                        Some(&metadata),
-                    );
-                    let request_meta = with_mcp_tool_call_ids_meta(
-                        request_meta,
-                        &sess.thread_id.to_string(),
-                        originating_item_id,
-                    );
-                    let request_meta = augment_mcp_tool_request_meta_with_sandbox_state(
-                        step_context,
-                        &prepared_call,
-                        request_meta,
+                } else {
+                    None
+                };
+
+                if let Some(snapshot) = bg_sess
+                    .services
+                    .mcp_background_tasks
+                    .complete_task(
+                        &bg_call_id,
+                        task_status,
+                        result_text.clone(),
+                        error_text.clone(),
+                        output_file.clone(),
                     )
-                    .await?;
-                    let mcp_call_trace = sess
-                        .services
-                        .rollout_thread_trace
-                        .start_mcp_call_trace(call_id);
-                    Ok((
-                        rewritten_arguments,
-                        mcp_call_trace.add_request_meta(request_meta),
-                    ))
-                })
-                .await
-                .map_err(|error| format!("tool call error: {error:?}"))?;
-            let mcp_tool = McpToolContext::from_prepared_call(
-                &prepared_call,
-                turn_context.config.mcp_servers.get().get(&server),
+                    .await
+                {
+                    let _ = bg_sess
+                        .get_tx_event()
+                        .send(codex_protocol::protocol::Event {
+                            id: String::new(),
+                            msg: codex_protocol::protocol::EventMsg::McpTaskUpdated(
+                                codex_protocol::protocol::McpTaskUpdatedEvent { task: snapshot },
+                            ),
+                        })
+                        .await;
+                }
+
+                notify_mcp_tool_call_completed(
+                    &bg_sess,
+                    &bg_turn,
+                    &bg_call_id,
+                    bg_invocation,
+                    bg_item_metadata,
+                    duration,
+                    truncate_mcp_tool_result_for_event(&outcome),
+                )
+                .await;
+
+                let metric_outcome = mcp_call_metric_outcome(&outcome);
+                emit_mcp_call_metrics(
+                    &bg_turn,
+                    &metric_outcome,
+                    &bg_server,
+                    &bg_tool_name,
+                    bg_connector_id.as_deref(),
+                    bg_connector_name.as_deref(),
+                    Some(duration),
+                );
+
+                let notification = crate::context::BackgroundTaskNotification::mcp_task(
+                    bg_call_id,
+                    &bg_server,
+                    &bg_tool_name,
+                    output_file.map(|path| path.to_string_lossy().into_owned()),
+                    notif_status,
+                    error_text.as_deref(),
+                    result_text.as_deref(),
+                );
+                bg_sess
+                    .input_queue
+                    .enqueue_background_notification(
+                        notification,
+                        crate::session::NotificationPriority::Next,
+                    )
+                    .await;
+                bg_sess.maybe_start_turn_for_pending_work().await;
+            });
+
+            let bg_message = format!(
+                "MCP tool `{server}/{tool_name}` moved to background (task_id: {call_id}). \
+You will receive a <task-notification> when it completes. \
+Use task_stop with task_id \"{call_id}\" to stop it."
             );
-            process_mcp_tool_result(
+            HandledMcpToolCall {
+                result: CallToolResult {
+                    content: vec![serde_json::json!({
+                        "type": "text",
+                        "text": bg_message,
+                    })],
+                    structured_content: None,
+                    is_error: Some(false),
+                    meta: None,
+                },
+                tool_input: initial_tool_input,
+            }
+        }
+        McpCallRaceOutcome::Stopped => {
+            call_handle.abort();
+            let err_msg = "MCP tool call was stopped by user".to_string();
+            if let Some(snapshot) = sess
+                .services
+                .mcp_background_tasks
+                .finish_foreground_call(
+                    &call_id,
+                    codex_protocol::protocol::McpTaskStatus::Killed,
+                    /*result_preview*/ None,
+                    Some(err_msg.clone()),
+                )
+                .await
+            {
+                let _ = sess
+                    .get_tx_event()
+                    .send(codex_protocol::protocol::Event {
+                        id: String::new(),
+                        msg: codex_protocol::protocol::EventMsg::McpTaskUpdated(
+                            codex_protocol::protocol::McpTaskUpdatedEvent { task: snapshot },
+                        ),
+                    })
+                    .await;
+            }
+            let result: Result<CallToolResult, String> = Err(err_msg);
+            let duration = start.elapsed();
+            notify_mcp_tool_call_completed(
                 sess,
-                turn_context,
-                call_id,
-                &mcp_tool,
-                &tool_input,
-                &mut result,
+                &turn_context,
+                &call_id,
+                invocation,
+                item_metadata,
+                duration,
+                truncate_mcp_tool_result_for_event(&result),
             )
             .await;
-            sanitize_mcp_tool_result_for_model(
-                &turn_context.model_info().input_modalities,
-                Ok(result),
-            )
+            let outcome = mcp_call_metric_outcome(&result);
+            emit_mcp_call_metrics(
+                &turn_context,
+                &outcome,
+                &server,
+                &tool_name,
+                connector_id.as_deref(),
+                connector_name.as_deref(),
+                Some(duration),
+            );
+            HandledMcpToolCall {
+                result: CallToolResult::from_result(result),
+                tool_input: initial_tool_input,
+            }
         }
-        .await;
-        record_mcp_result_span_telemetry(&Span::current(), &result);
-        result
-    }
-    .instrument(mcp_tool_call_span(
-        sess,
-        turn_context,
-        McpToolCallSpanFields {
-            server_name: &server,
-            tool_name: &tool_name,
-            call_id,
-            server_origin: server_origin.as_deref(),
-            connector_id,
-            connector_name,
-        },
-    ))
-    .await;
-    if let Err(error) = &result {
-        tracing::warn!("MCP tool call error: {error:?}");
-    }
-    let duration = start.elapsed();
-    notify_mcp_tool_call_completed(
-        sess,
-        turn_context,
-        call_id,
-        invocation,
-        item_metadata,
-        duration,
-        truncate_mcp_tool_result_for_event(&result),
-    )
-    .await;
+        McpCallRaceOutcome::Completed(joined) => {
+            let (result, tool_input) = match joined {
+                Ok(pair) => pair,
+                Err(err) => (
+                    Err(format!("MCP tool call task panicked: {err}")),
+                    initial_tool_input,
+                ),
+            };
+            let (fg_status, fg_preview, fg_error) = match &result {
+                Ok(call_result) if call_result.is_error == Some(true) => {
+                    let text = format_mcp_call_result_plain_text(call_result);
+                    (
+                        codex_protocol::protocol::McpTaskStatus::Failed,
+                        Some(text.clone()),
+                        Some(text),
+                    )
+                }
+                Ok(call_result) => (
+                    codex_protocol::protocol::McpTaskStatus::Completed,
+                    Some(format_mcp_call_result_plain_text(call_result)),
+                    None,
+                ),
+                Err(err) => (
+                    codex_protocol::protocol::McpTaskStatus::Failed,
+                    None,
+                    Some(err.clone()),
+                ),
+            };
+            if let Some(snapshot) = sess
+                .services
+                .mcp_background_tasks
+                .finish_foreground_call(&call_id, fg_status, fg_preview, fg_error)
+                .await
+            {
+                let _ = sess
+                    .get_tx_event()
+                    .send(codex_protocol::protocol::Event {
+                        id: String::new(),
+                        msg: codex_protocol::protocol::EventMsg::McpTaskUpdated(
+                            codex_protocol::protocol::McpTaskUpdatedEvent { task: snapshot },
+                        ),
+                    })
+                    .await;
+            }
+            if let Err(error) = &result {
+                tracing::warn!("MCP tool call error: {error:?}");
+            }
+            let duration = start.elapsed();
+            notify_mcp_tool_call_completed(
+                sess,
+                &turn_context,
+                &call_id,
+                invocation,
+                item_metadata,
+                duration,
+                truncate_mcp_tool_result_for_event(&result),
+            )
+            .await;
 
-    let outcome = mcp_call_metric_outcome(&result);
-    emit_mcp_call_metrics(
-        turn_context,
-        &outcome,
-        &server,
-        &tool_name,
-        connector_id,
-        connector_name,
-        Some(duration),
-    );
+            let outcome = mcp_call_metric_outcome(&result);
+            emit_mcp_call_metrics(
+                &turn_context,
+                &outcome,
+                &server,
+                &tool_name,
+                connector_id.as_deref(),
+                connector_name.as_deref(),
+                Some(duration),
+            );
 
-    HandledMcpToolCall {
-        result: CallToolResult::from_result(result),
-        tool_input,
+            HandledMcpToolCall {
+                result: CallToolResult::from_result(result),
+                tool_input,
+            }
+        }
     }
+}
+
+fn with_mcp_progress_token_meta(
+    meta: Option<serde_json::Value>,
+    call_id: &str,
+) -> Option<serde_json::Value> {
+    let mut map = match meta {
+        Some(serde_json::Value::Object(map)) => map,
+        None => serde_json::Map::new(),
+        other => return other,
+    };
+    map.entry("progressToken".to_string())
+        .or_insert_with(|| serde_json::Value::String(call_id.to_string()));
+    Some(serde_json::Value::Object(map))
+}
+
+fn format_mcp_call_result_plain_text(result: &CallToolResult) -> String {
+    let mut parts = Vec::new();
+    for item in &result.content {
+        if let Some(text) = item.get("text").and_then(serde_json::Value::as_str) {
+            parts.push(text.to_string());
+        } else if let Ok(serialized) = serde_json::to_string(item) {
+            parts.push(serialized);
+        }
+    }
+    if parts.is_empty()
+        && let Some(structured) = &result.structured_content
+        && let Ok(serialized) = serde_json::to_string_pretty(structured)
+    {
+        parts.push(serialized);
+    }
+    parts.join("\n")
 }
 
 fn mcp_tool_call_span(

@@ -3472,6 +3472,55 @@
       },
       "type": "object"
     },
+    "ThreadMcpTaskListParams": {
+      "properties": {
+        "threadId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId"
+      ],
+      "type": "object"
+    },
+    "ThreadMcpTaskReadParams": {
+      "properties": {
+        "maxBytes": {
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "taskId": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "taskId",
+        "threadId"
+      ],
+      "type": "object"
+    },
+    "ThreadMcpTaskStopParams": {
+      "properties": {
+        "taskId": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "taskId",
+        "threadId"
+      ],
+      "type": "object"
+    },
     "ThreadMemoryMode": {
       "enum": [
         "enabled",
@@ -5133,6 +5182,78 @@
         "params"
       ],
       "title": "Thread/subagent/stopRequest",
+      "type": "object"
+    },
+    {
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/RequestId"
+        },
+        "method": {
+          "enum": [
+            "thread/mcpTask/list"
+          ],
+          "title": "Thread/mcpTask/listRequestMethod",
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/ThreadMcpTaskListParams"
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "title": "Thread/mcpTask/listRequest",
+      "type": "object"
+    },
+    {
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/RequestId"
+        },
+        "method": {
+          "enum": [
+            "thread/mcpTask/read"
+          ],
+          "title": "Thread/mcpTask/readRequestMethod",
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/ThreadMcpTaskReadParams"
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "title": "Thread/mcpTask/readRequest",
+      "type": "object"
+    },
+    {
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/RequestId"
+        },
+        "method": {
+          "enum": [
+            "thread/mcpTask/stop"
+          ],
+          "title": "Thread/mcpTask/stopRequestMethod",
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/ThreadMcpTaskStopParams"
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "title": "Thread/mcpTask/stopRequest",
       "type": "object"
     },
     {

@@ -137,6 +137,28 @@ fn two_line_footer_idle_with_mixed_background_tasks() {
 }
 
 #[test]
+fn two_line_footer_idle_with_background_mcp_task() {
+    let mut props = base_props();
+    props.background_tasks.background_mcp_count = 1;
+    let rendered =
+        render_two_line_snapshot(&props, /*collaboration_mode*/ None, /*width*/ 90);
+    assert!(rendered.contains("1 MCP task"));
+    assert!(rendered.contains("to manage"));
+}
+
+#[test]
+fn two_line_footer_idle_with_all_three_background_task_kinds() {
+    let mut props = base_props();
+    props.background_tasks.background_terminal_count = 1;
+    props.background_tasks.background_agent_count = 1;
+    props.background_tasks.background_mcp_count = 2;
+    let rendered =
+        render_two_line_snapshot(&props, /*collaboration_mode*/ None, /*width*/ 110);
+    assert!(rendered.contains("4 background tasks (1 shell, 1 agent, 2 MCP)"));
+    assert!(rendered.contains("to manage"));
+}
+
+#[test]
 fn two_line_footer_running_with_multiple_background_terminals_omits_esc_stop() {
     let mut props = base_props();
     props.is_task_running = true;

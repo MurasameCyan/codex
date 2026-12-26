@@ -121,6 +121,7 @@ pub(crate) fn without_notification_media(notification: ServerNotification) -> Se
         | ServerNotification::WindowsSandboxSetupCompleted(_)
         | ServerNotification::SubagentToolCallProgress(_)
         | ServerNotification::SubagentTaskUpdated(_)
+        | ServerNotification::McpTaskUpdated(_)
         | ServerNotification::AccountLoginCompleted(_) => notification,
     }
 }

@@ -441,7 +441,28 @@ impl ToolActivityGroupRenderable {
                 "pattern",
                 "patterns",
             ),
+            (
+                self.activity.web_searches,
+                "Ran",
+                "ran",
+                "web search",
+                "web searches",
+            ),
             (self.activity.read_files, "Read", "read", "file", "files"),
+            (
+                self.activity.viewed_images,
+                "Viewed",
+                "viewed",
+                "image",
+                "images",
+            ),
+            (
+                self.activity.generated_images,
+                "Generated",
+                "generated",
+                "image",
+                "images",
+            ),
             (
                 self.activity.listed_directories,
                 "Listed",
@@ -463,6 +484,7 @@ impl ToolActivityGroupRenderable {
                 "shell command",
                 "shell commands",
             ),
+            (self.activity.subagents, "Ran", "ran", "agent", "agents"),
         ] {
             if count > 0 {
                 if !spans.is_empty() {

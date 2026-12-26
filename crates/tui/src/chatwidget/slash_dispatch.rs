@@ -335,6 +335,11 @@ impl ChatWidget {
             SlashCommand::Agents => {
                 self.app_event_tx.send(AppEvent::OpenAgentsView);
             }
+            SlashCommand::Tasks => {
+                self.app_event_tx.send(AppEvent::OpenTasksView {
+                    initial_tab: crate::bottom_pane::TasksViewTab::All,
+                });
+            }
             SlashCommand::Permissions => {
                 if self.remote_connection.is_some() {
                     self.app_event_tx.send(AppEvent::OpenPermissionsPopup);
@@ -484,7 +489,9 @@ impl ChatWidget {
                 self.open_theme_picker();
             }
             SlashCommand::Ps => {
-                self.add_ps_output();
+                self.app_event_tx.send(AppEvent::OpenTasksView {
+                    initial_tab: crate::bottom_pane::TasksViewTab::Shells,
+                });
             }
             SlashCommand::Stop => {
                 self.clean_background_terminals();
@@ -1142,6 +1149,7 @@ impl ChatWidget {
             | SlashCommand::Usage
             | SlashCommand::DebugConfig
             | SlashCommand::Ps
+            | SlashCommand::Tasks
             | SlashCommand::Stop
             | SlashCommand::MemoryDrop
             | SlashCommand::MemoryUpdate

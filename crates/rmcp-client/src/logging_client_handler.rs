@@ -21,18 +21,25 @@ use tracing::warn;
 
 use crate::rmcp_client::Elicitation;
 use crate::rmcp_client::SendElicitation;
+use crate::rmcp_client::SendProgress;
 
 #[derive(Clone)]
 pub(crate) struct LoggingClientHandler {
     client_info: ClientInfo,
     send_elicitation: Arc<SendElicitation>,
+    progress_handler: Arc<std::sync::Mutex<Option<SendProgress>>>,
 }
 
 impl LoggingClientHandler {
-    pub(crate) fn new(client_info: ClientInfo, send_elicitation: SendElicitation) -> Self {
+    pub(crate) fn new(
+        client_info: ClientInfo,
+        send_elicitation: SendElicitation,
+        progress_handler: Arc<std::sync::Mutex<Option<SendProgress>>>,
+    ) -> Self {
         Self {
             client_info,
             send_elicitation: Arc::new(send_elicitation),
+            progress_handler,
         }
     }
 }
@@ -69,6 +76,14 @@ impl ClientHandler for LoggingClientHandler {
             "MCP server progress notification (token: {:?}, progress: {}, total: {:?}, message: {:?})",
             params.progress_token, params.progress, params.total, params.message
         );
+        let handler = self
+            .progress_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(handler) = handler {
+            handler(params);
+        }
     }
 
     async fn on_resource_updated(

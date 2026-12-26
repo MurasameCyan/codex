@@ -2094,6 +2094,354 @@ impl App {
                 self.chat_widget.show_agents_view(cached, Vec::new());
                 self.app_event_tx.send(AppEvent::RefreshSubagents);
             }
+            AppEvent::OpenTasksView { initial_tab } => {
+                self.chat_widget.show_tasks_view(initial_tab);
+                self.app_event_tx.send(AppEvent::RefreshBackgroundTasks);
+            }
+            AppEvent::RefreshBackgroundTasks => {
+                self.app_event_tx.send(AppEvent::RefreshSubagents);
+                if let Some(thread_id) = self
+                    .current_displayed_thread_id()
+                    .or(self.primary_thread_id)
+                {
+                    let request_handle = app_server.request_handle();
+                    let shells_req_id = app_server.next_request_id();
+                    let mcp_req_id = app_server.next_request_id();
+                    let tx_shells = self.app_event_tx.clone();
+                    let handle_shells = request_handle.clone();
+                    tokio::spawn(async move {
+                        let req =
+                            codex_app_server_protocol::ClientRequest::ThreadBackgroundTerminalsList {
+                                request_id: shells_req_id,
+                                params: codex_app_server_protocol::ThreadBackgroundTerminalsListParams {
+                                    thread_id: thread_id.to_string(),
+                                    cursor: None,
+                                    limit: Some(64),
+                                },
+                            };
+                        let result = match tokio::time::timeout(
+                            std::time::Duration::from_secs(/*secs*/ 10),
+                            handle_shells.request_typed::<codex_app_server_protocol::ThreadBackgroundTerminalsListResponse>(req),
+                        )
+                        .await
+                        {
+                            Ok(Ok(resp)) => Ok(resp.data),
+                            Ok(Err(err)) => Err(err.to_string()),
+                            Err(_) => Err("Timed out listing background terminals".to_string()),
+                        };
+                        tx_shells.send(AppEvent::BackgroundTerminalsLoaded { thread_id, result });
+                    });
+
+                    let tx_mcp = self.app_event_tx.clone();
+                    tokio::spawn(async move {
+                        let req = codex_app_server_protocol::ClientRequest::ThreadMcpTaskList {
+                            request_id: mcp_req_id,
+                            params: codex_app_server_protocol::ThreadMcpTaskListParams {
+                                thread_id: thread_id.to_string(),
+                            },
+                        };
+                        let result = match tokio::time::timeout(
+                            std::time::Duration::from_secs(/*secs*/ 10),
+                            request_handle.request_typed::<codex_app_server_protocol::ThreadMcpTaskListResponse>(req),
+                        )
+                        .await
+                        {
+                            Ok(Ok(resp)) => Ok(resp.tasks),
+                            Ok(Err(err)) => Err(err.to_string()),
+                            Err(_) => Err("Timed out listing MCP tasks".to_string()),
+                        };
+                        tx_mcp.send(AppEvent::McpTasksLoaded { thread_id, result });
+                    });
+                }
+            }
+            AppEvent::BackgroundTerminalsLoaded { thread_id, result } => {
+                if self
+                    .current_displayed_thread_id()
+                    .or(self.primary_thread_id)
+                    != Some(thread_id)
+                {
+                    return Ok(AppRunControl::Continue);
+                }
+                if let Ok(shells) = result {
+                    self.chat_widget.update_tasks_view_shells(shells);
+                }
+            }
+            AppEvent::ReadBackgroundTerminal { process_id } => {
+                let Some(thread_id) = self
+                    .current_displayed_thread_id()
+                    .or(self.primary_thread_id)
+                else {
+                    self.chat_widget.update_tasks_view_shell_detail_error(
+                        &process_id,
+                        "No active session attached.".to_string(),
+                    );
+                    return Ok(AppRunControl::Continue);
+                };
+                let request_handle = app_server.request_handle();
+                let request_id = app_server.next_request_id();
+                let app_event_tx = self.app_event_tx.clone();
+                tokio::spawn(async move {
+                    let req =
+                        codex_app_server_protocol::ClientRequest::ThreadBackgroundTerminalsRead {
+                            request_id,
+                            params:
+                                codex_app_server_protocol::ThreadBackgroundTerminalsReadParams {
+                                    thread_id: thread_id.to_string(),
+                                    process_id: process_id.clone(),
+                                    max_bytes: Some(16_384),
+                                },
+                        };
+                    let result = match tokio::time::timeout(
+                        std::time::Duration::from_secs(/*secs*/ 10),
+                        request_handle.request_typed(req),
+                    )
+                    .await
+                    {
+                        Ok(Ok(resp)) => Ok(resp),
+                        Ok(Err(err)) => Err(err.to_string()),
+                        Err(_) => Err("Timed out reading background terminal output".to_string()),
+                    };
+                    app_event_tx.send(AppEvent::BackgroundTerminalDetailLoaded {
+                        thread_id,
+                        process_id,
+                        result,
+                    });
+                });
+            }
+            AppEvent::BackgroundTerminalDetailLoaded {
+                thread_id,
+                process_id,
+                result,
+            } => {
+                if self
+                    .current_displayed_thread_id()
+                    .or(self.primary_thread_id)
+                    != Some(thread_id)
+                {
+                    return Ok(AppRunControl::Continue);
+                }
+                match result {
+                    Ok(resp) => {
+                        self.chat_widget.update_tasks_view_shell_detail(
+                            resp.terminal,
+                            resp.output,
+                            resp.total_bytes,
+                            resp.truncated,
+                        );
+                    }
+                    Err(err) => {
+                        self.chat_widget
+                            .update_tasks_view_shell_detail_error(&process_id, err);
+                    }
+                }
+            }
+            AppEvent::TerminateBackgroundTerminal { process_id } => {
+                if let Some(thread_id) = self
+                    .current_displayed_thread_id()
+                    .or(self.primary_thread_id)
+                {
+                    let request_handle = app_server.request_handle();
+                    let request_id = app_server.next_request_id();
+                    let app_event_tx = self.app_event_tx.clone();
+                    tokio::spawn(async move {
+                        let req =
+                            codex_app_server_protocol::ClientRequest::ThreadBackgroundTerminalsTerminate {
+                                request_id,
+                                params: codex_app_server_protocol::ThreadBackgroundTerminalsTerminateParams {
+                                    thread_id: thread_id.to_string(),
+                                    process_id: process_id.clone(),
+                                },
+                            };
+                        let result = match tokio::time::timeout(
+                            std::time::Duration::from_secs(/*secs*/ 10),
+                            request_handle.request_typed::<codex_app_server_protocol::ThreadBackgroundTerminalsTerminateResponse>(req),
+                        )
+                        .await
+                        {
+                            Ok(Ok(resp)) => Ok(resp.terminated),
+                            Ok(Err(err)) => Err(err.to_string()),
+                            Err(_) => Err("Timed out stopping background terminal".to_string()),
+                        };
+                        app_event_tx.send(AppEvent::BackgroundTerminalTerminated {
+                            thread_id,
+                            process_id,
+                            result,
+                        });
+                    });
+                }
+            }
+            AppEvent::BackgroundTerminalTerminated {
+                thread_id,
+                process_id,
+                result,
+            } => {
+                if self
+                    .current_displayed_thread_id()
+                    .or(self.primary_thread_id)
+                    != Some(thread_id)
+                {
+                    return Ok(AppRunControl::Continue);
+                }
+                match result {
+                    Ok(true) => {
+                        self.app_event_tx.send(AppEvent::RefreshBackgroundTasks);
+                    }
+                    Ok(false) => {
+                        self.chat_widget.add_info_message(
+                            format!("Background terminal {process_id} is no longer running."),
+                            /*hint*/ None,
+                        );
+                        self.app_event_tx.send(AppEvent::RefreshBackgroundTasks);
+                    }
+                    Err(err) => {
+                        self.chat_widget.add_error_message(format!(
+                            "Failed to stop background terminal {process_id}: {err}"
+                        ));
+                    }
+                }
+            }
+            AppEvent::McpTasksLoaded { thread_id, result } => {
+                if self
+                    .current_displayed_thread_id()
+                    .or(self.primary_thread_id)
+                    != Some(thread_id)
+                {
+                    return Ok(AppRunControl::Continue);
+                }
+                if let Ok(tasks) = result {
+                    self.chat_widget.update_tasks_view_mcp_tasks(tasks);
+                }
+            }
+            AppEvent::ReadMcpTaskDetail { task_id } => {
+                let Some(thread_id) = self
+                    .current_displayed_thread_id()
+                    .or(self.primary_thread_id)
+                else {
+                    self.chat_widget.update_tasks_view_mcp_detail_error(
+                        &task_id,
+                        "No active session attached.".to_string(),
+                    );
+                    return Ok(AppRunControl::Continue);
+                };
+                let request_handle = app_server.request_handle();
+                let request_id = app_server.next_request_id();
+                let app_event_tx = self.app_event_tx.clone();
+                tokio::spawn(async move {
+                    let req = codex_app_server_protocol::ClientRequest::ThreadMcpTaskRead {
+                        request_id,
+                        params: codex_app_server_protocol::ThreadMcpTaskReadParams {
+                            thread_id: thread_id.to_string(),
+                            task_id: task_id.clone(),
+                            max_bytes: Some(16_384),
+                        },
+                    };
+                    let result = match tokio::time::timeout(
+                        std::time::Duration::from_secs(/*secs*/ 10),
+                        request_handle.request_typed(req),
+                    )
+                    .await
+                    {
+                        Ok(Ok(resp)) => Ok(resp),
+                        Ok(Err(err)) => Err(err.to_string()),
+                        Err(_) => Err("Timed out reading MCP task detail".to_string()),
+                    };
+                    app_event_tx.send(AppEvent::McpTaskDetailLoaded {
+                        thread_id,
+                        task_id,
+                        result,
+                    });
+                });
+            }
+            AppEvent::McpTaskDetailLoaded {
+                thread_id,
+                task_id,
+                result,
+            } => {
+                if self
+                    .current_displayed_thread_id()
+                    .or(self.primary_thread_id)
+                    != Some(thread_id)
+                {
+                    return Ok(AppRunControl::Continue);
+                }
+                match result {
+                    Ok(resp) => {
+                        self.chat_widget.update_tasks_view_mcp_detail(
+                            resp.task,
+                            resp.output,
+                            resp.total_bytes,
+                            resp.truncated,
+                        );
+                    }
+                    Err(err) => {
+                        self.chat_widget
+                            .update_tasks_view_mcp_detail_error(&task_id, err);
+                    }
+                }
+            }
+            AppEvent::StopMcpTask { task_id } => {
+                if let Some(thread_id) = self
+                    .current_displayed_thread_id()
+                    .or(self.primary_thread_id)
+                {
+                    let request_handle = app_server.request_handle();
+                    let request_id = app_server.next_request_id();
+                    let app_event_tx = self.app_event_tx.clone();
+                    tokio::spawn(async move {
+                        let req = codex_app_server_protocol::ClientRequest::ThreadMcpTaskStop {
+                            request_id,
+                            params: codex_app_server_protocol::ThreadMcpTaskStopParams {
+                                thread_id: thread_id.to_string(),
+                                task_id: task_id.clone(),
+                            },
+                        };
+                        let result = match tokio::time::timeout(
+                            std::time::Duration::from_secs(/*secs*/ 10),
+                            request_handle.request_typed::<codex_app_server_protocol::ThreadMcpTaskStopResponse>(req),
+                        )
+                        .await
+                        {
+                            Ok(Ok(resp)) => Ok(resp.stopped),
+                            Ok(Err(err)) => Err(err.to_string()),
+                            Err(_) => Err("Timed out stopping MCP task".to_string()),
+                        };
+                        app_event_tx.send(AppEvent::McpTaskStopped {
+                            thread_id,
+                            task_id,
+                            result,
+                        });
+                    });
+                }
+            }
+            AppEvent::McpTaskStopped {
+                thread_id,
+                task_id,
+                result,
+            } => {
+                if self
+                    .current_displayed_thread_id()
+                    .or(self.primary_thread_id)
+                    != Some(thread_id)
+                {
+                    return Ok(AppRunControl::Continue);
+                }
+                match result {
+                    Ok(true) => {
+                        self.app_event_tx.send(AppEvent::RefreshBackgroundTasks);
+                    }
+                    Ok(false) => {
+                        self.chat_widget.add_info_message(
+                            format!("MCP task {task_id} is no longer running."),
+                            /*hint*/ None,
+                        );
+                        self.app_event_tx.send(AppEvent::RefreshBackgroundTasks);
+                    }
+                    Err(err) => {
+                        self.chat_widget
+                            .add_error_message(format!("Failed to stop MCP task {task_id}: {err}"));
+                    }
+                }
+            }
             AppEvent::RefreshSubagents => {
                 if let Some(thread_id) = self
                     .current_displayed_thread_id()

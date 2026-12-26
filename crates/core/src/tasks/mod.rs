@@ -950,10 +950,22 @@ impl Session {
             .unified_exec_manager
             .terminate_all_processes()
             .await;
+        self.services.mcp_background_tasks.stop_all_tasks().await;
     }
 
     pub(crate) async fn list_background_terminals(&self) -> Vec<BackgroundTerminalInfo> {
         self.services.unified_exec_manager.list_processes().await
+    }
+
+    pub(crate) async fn read_background_terminal_output(
+        &self,
+        process_id: i32,
+        max_bytes: usize,
+    ) -> Option<crate::codex_thread::BackgroundTerminalOutputTail> {
+        self.services
+            .unified_exec_manager
+            .read_process_tail(process_id, max_bytes)
+            .await
     }
 
     pub(crate) async fn terminate_background_terminal(&self, process_id: i32) -> bool {
@@ -974,7 +986,69 @@ impl Session {
             .agent_control
             .background_foreground_agents()
             .await;
-        terminals + agents
+        let promoted_mcp = self
+            .services
+            .mcp_background_tasks
+            .background_foreground_tasks()
+            .await;
+        let mcp_count = promoted_mcp.len();
+        for task in promoted_mcp {
+            let _ = self
+                .get_tx_event()
+                .send(codex_protocol::protocol::Event {
+                    id: String::new(),
+                    msg: EventMsg::McpTaskUpdated(codex_protocol::protocol::McpTaskUpdatedEvent {
+                        task,
+                    }),
+                })
+                .await;
+        }
+        terminals + agents + mcp_count
+    }
+
+    pub(crate) async fn list_mcp_tasks(&self) -> Vec<codex_protocol::protocol::McpTaskSnapshot> {
+        self.services.mcp_background_tasks.list_tasks().await
+    }
+
+    pub(crate) async fn read_mcp_task(
+        &self,
+        task_id: &str,
+        max_bytes: usize,
+    ) -> Option<crate::mcp_background_tasks::McpTaskDetail> {
+        self.services
+            .mcp_background_tasks
+            .read_task(task_id, max_bytes)
+            .await
+    }
+
+    pub(crate) async fn stop_mcp_task(&self, task_id: &str) -> bool {
+        let Some(task) = self.services.mcp_background_tasks.stop_task(task_id).await else {
+            return false;
+        };
+        let _ = self
+            .get_tx_event()
+            .send(codex_protocol::protocol::Event {
+                id: String::new(),
+                msg: EventMsg::McpTaskUpdated(codex_protocol::protocol::McpTaskUpdatedEvent {
+                    task,
+                }),
+            })
+            .await;
+        true
+    }
+
+    pub(crate) async fn record_mcp_task_progress(
+        &self,
+        task_id: &str,
+        message: String,
+        progress: Option<f64>,
+        total: Option<f64>,
+    ) {
+        let _ = self
+            .services
+            .mcp_background_tasks
+            .record_progress(task_id, message, progress, total)
+            .await;
     }
 
     async fn handle_task_abort(

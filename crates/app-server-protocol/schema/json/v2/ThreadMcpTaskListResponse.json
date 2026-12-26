@@ -1,0 +1,110 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "McpTask": {
+      "properties": {
+        "argumentsPreview": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "endedAtMs": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "isBackgrounded": {
+          "type": "boolean"
+        },
+        "outputFile": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "progress": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "progressMessage": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "resultPreview": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "server": {
+          "type": "string"
+        },
+        "startedAtMs": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "status": {
+          "$ref": "#/definitions/McpTaskStatus"
+        },
+        "taskId": {
+          "type": "string"
+        },
+        "tool": {
+          "type": "string"
+        },
+        "total": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "isBackgrounded",
+        "server",
+        "startedAtMs",
+        "status",
+        "taskId",
+        "tool"
+      ],
+      "type": "object"
+    },
+    "McpTaskStatus": {
+      "enum": [
+        "running",
+        "completed",
+        "failed",
+        "killed"
+      ],
+      "type": "string"
+    }
+  },
+  "properties": {
+    "tasks": {
+      "items": {
+        "$ref": "#/definitions/McpTask"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "tasks"
+  ],
+  "title": "ThreadMcpTaskListResponse",
+  "type": "object"
+}

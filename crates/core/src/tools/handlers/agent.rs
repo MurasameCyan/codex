@@ -707,6 +707,23 @@ impl TaskStopToolHandler {
             )));
         }
 
+        // Fall back to stopping a running background MCP task by task_id (call_id).
+        if session.stop_mcp_task(task_id).await {
+            let mut end_item = begin_item;
+            end_item.status = SubagentToolCallStatus::Completed;
+            emit_item_completed(&session, &turn, end_item).await;
+
+            let payload = json!({
+                "message": format!("Successfully stopped background MCP task: {task_id}"),
+                "task_id": task_id.to_string(),
+                "task_type": "mcp_task",
+            });
+            return Ok(boxed_tool_output(FunctionToolOutput::from_text(
+                payload.to_string(),
+                Some(true),
+            )));
+        }
+
         let err = format!("No running background task found with ID or name: {task_id}");
         let mut end_item = begin_item;
         end_item.status = SubagentToolCallStatus::Failed;

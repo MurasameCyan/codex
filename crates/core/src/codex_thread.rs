@@ -191,12 +191,23 @@ struct OutOfBandElicitations {
     registration: Option<ElicitationRegistration>,
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Eq, PartialEq)]
 pub struct BackgroundTerminalInfo {
     pub item_id: String,
     pub process_id: String,
     pub command: String,
     pub cwd: PathUri,
+    pub output_file: Option<PathBuf>,
+    pub started_at_ms: i64,
+    pub is_backgrounded: bool,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct BackgroundTerminalOutputTail {
+    pub terminal: BackgroundTerminalInfo,
+    pub output: String,
+    pub total_bytes: u64,
+    pub truncated: bool,
 }
 
 /// Conduit for the bidirectional stream of messages that compose a thread
@@ -605,12 +616,50 @@ impl CodexThread {
         self.session.list_background_terminals().await
     }
 
+    pub async fn read_background_terminal_output(
+        &self,
+        process_id: i32,
+        max_bytes: usize,
+    ) -> Option<BackgroundTerminalOutputTail> {
+        self.session
+            .read_background_terminal_output(process_id, max_bytes)
+            .await
+    }
+
     pub async fn terminate_background_terminal(&self, process_id: i32) -> bool {
         self.session.terminate_background_terminal(process_id).await
     }
 
     pub async fn background_foreground_terminals(&self) -> usize {
         self.session.background_foreground_terminals().await
+    }
+
+    pub async fn list_mcp_tasks(&self) -> Vec<codex_protocol::protocol::McpTaskSnapshot> {
+        self.session.list_mcp_tasks().await
+    }
+
+    pub async fn read_mcp_task(
+        &self,
+        task_id: &str,
+        max_bytes: usize,
+    ) -> Option<crate::mcp_background_tasks::McpTaskDetail> {
+        self.session.read_mcp_task(task_id, max_bytes).await
+    }
+
+    pub async fn stop_mcp_task(&self, task_id: &str) -> bool {
+        self.session.stop_mcp_task(task_id).await
+    }
+
+    pub async fn record_mcp_task_progress(
+        &self,
+        task_id: &str,
+        message: String,
+        progress: Option<f64>,
+        total: Option<f64>,
+    ) {
+        self.session
+            .record_mcp_task_progress(task_id, message, progress, total)
+            .await;
     }
 
     /// Returns the complete token usage snapshot currently cached for this thread.

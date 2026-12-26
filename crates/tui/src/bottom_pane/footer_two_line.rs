@@ -42,16 +42,21 @@ pub(crate) struct BackgroundTasksFooterState {
     pub(crate) background_terminal_count: usize,
     /// Live background subagents running in this session.
     pub(crate) background_agent_count: usize,
-    /// True when at least one foreground unified_exec command or foreground
-    /// subagent is currently blocking and can be moved to the background with `Ctrl+B`.
+    /// Live background MCP tool call tasks running in this session.
+    pub(crate) background_mcp_count: usize,
+    /// True when at least one foreground unified_exec command, foreground
+    /// subagent, or foreground MCP tool call is currently blocking and can be
+    /// moved to the background with `Ctrl+B`.
     pub(crate) can_background_foreground: bool,
 }
 
 impl BackgroundTasksFooterState {
+    pub(crate) fn total_background_count(self) -> usize {
+        self.background_terminal_count + self.background_agent_count + self.background_mcp_count
+    }
+
     pub(crate) fn is_empty(self) -> bool {
-        self.background_terminal_count == 0
-            && self.background_agent_count == 0
-            && !self.can_background_foreground
+        self.total_background_count() == 0 && !self.can_background_foreground
     }
 }
 
@@ -245,7 +250,7 @@ fn try_fit_action_row(
     let badge = effective_badge(props, params.collaboration_mode_indicator);
     let bg = props.background_tasks;
     let primary_item_count = usize::from(badge.is_some())
-        + usize::from(bg.background_terminal_count > 0 || bg.background_agent_count > 0)
+        + usize::from(bg.total_background_count() > 0)
         + usize::from(bg.can_background_foreground);
 
     // Mirror Claude Code: hide the `(shift+tab to cycle)` parenthetical once
@@ -336,47 +341,71 @@ fn render_action_row_candidate(
 
     let term_count = props.background_tasks.background_terminal_count;
     let agent_count = props.background_tasks.background_agent_count;
-    match (term_count, agent_count) {
-        (t, a) if t > 0 && a > 0 => {
-            let total = t + a;
-            let term_noun = if t == 1 { "shell" } else { "shells" };
-            let agent_noun = if a == 1 { "agent" } else { "agents" };
-            segments.push(vec![
-                Span::from(format!(
-                    "{total} background tasks ({t} {term_noun}, {a} {agent_noun})"
-                ))
-                .cyan(),
-            ]);
-            if options.show_ps_hint {
-                segments.push(vec!["/agents · /ps".dim()]);
-            }
+    let mcp_count = props.background_tasks.background_mcp_count;
+    let total_bg = term_count + agent_count + mcp_count;
+    let active_kinds =
+        usize::from(term_count > 0) + usize::from(agent_count > 0) + usize::from(mcp_count > 0);
+    let manage_key: Span<'static> = if props.mode == FooterMode::ComposerHasDraft {
+        key_hint::shift(KeyCode::Down).into()
+    } else {
+        key_hint::plain(KeyCode::Down).into()
+    };
+    if active_kinds > 1 {
+        let mut parts = Vec::new();
+        if term_count > 0 {
+            let noun = if term_count == 1 { "shell" } else { "shells" };
+            parts.push(format!("{term_count} {noun}"));
         }
-        (0, a) if a > 0 => {
-            let label = if a == 1 {
-                "1 local agent".to_string()
-            } else {
-                format!("{a} local agents")
-            };
-            segments.push(vec![Span::from(label).cyan()]);
-            if options.show_ps_hint {
-                segments.push(vec!["/agents".dim()]);
-            }
+        if agent_count > 0 {
+            let noun = if agent_count == 1 { "agent" } else { "agents" };
+            parts.push(format!("{agent_count} {noun}"));
         }
-        (t, 0) if t > 0 => {
-            let label = if t == 1 {
-                "1 background terminal".to_string()
-            } else {
-                format!("{t} background terminals")
-            };
-            segments.push(vec![Span::from(label).cyan()]);
-            if options.show_ps_hint {
-                segments.push(vec!["/ps".dim()]);
-            }
-            if options.show_stop_hint && !props.is_task_running {
-                segments.push(vec![key_hint::plain(KeyCode::Esc).into(), " to stop".dim()]);
-            }
+        if mcp_count > 0 {
+            parts.push(format!("{mcp_count} MCP"));
         }
-        _ => {}
+        segments.push(vec![
+            Span::from(format!(
+                "{total_bg} background tasks ({})",
+                parts.join(", ")
+            ))
+            .cyan(),
+        ]);
+        if options.show_ps_hint {
+            segments.push(vec![manage_key, " to manage".dim()]);
+        }
+    } else if agent_count > 0 {
+        let label = if agent_count == 1 {
+            "1 local agent".to_string()
+        } else {
+            format!("{agent_count} local agents")
+        };
+        segments.push(vec![Span::from(label).cyan()]);
+        if options.show_ps_hint {
+            segments.push(vec![manage_key, " to manage".dim()]);
+        }
+    } else if mcp_count > 0 {
+        let label = if mcp_count == 1 {
+            "1 MCP task".to_string()
+        } else {
+            format!("{mcp_count} MCP tasks")
+        };
+        segments.push(vec![Span::from(label).cyan()]);
+        if options.show_ps_hint {
+            segments.push(vec![manage_key, " to manage".dim()]);
+        }
+    } else if term_count > 0 {
+        let label = if term_count == 1 {
+            "1 background terminal".to_string()
+        } else {
+            format!("{term_count} background terminals")
+        };
+        segments.push(vec![Span::from(label).cyan()]);
+        if options.show_ps_hint {
+            segments.push(vec![manage_key, " to manage".dim()]);
+        }
+        if options.show_stop_hint && !props.is_task_running {
+            segments.push(vec![key_hint::plain(KeyCode::Esc).into(), " to stop".dim()]);
+        }
     }
 
     match options.queue_mode {

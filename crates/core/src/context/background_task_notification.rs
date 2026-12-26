@@ -195,6 +195,52 @@ impl BackgroundTaskNotification {
             worktree,
         }
     }
+
+    pub(crate) fn mcp_task(
+        task_id: String,
+        server: &str,
+        tool: &str,
+        output_file: Option<String>,
+        status: BackgroundTaskNotificationStatus,
+        error: Option<&str>,
+        result_text: Option<&str>,
+    ) -> Self {
+        let label = format!("{server}/{tool}");
+        let bounded_label = truncate_middle_chars(&label, MAX_COMMAND_CHARS);
+        let summary = match status {
+            BackgroundTaskNotificationStatus::Completed => {
+                format!("Background MCP tool \"{bounded_label}\" completed")
+            }
+            BackgroundTaskNotificationStatus::Failed => {
+                let err = error
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("Unknown error");
+                format!("Background MCP tool \"{bounded_label}\" failed: {err}")
+            }
+            BackgroundTaskNotificationStatus::Killed => {
+                format!("Background MCP tool \"{bounded_label}\" was stopped")
+            }
+        };
+        let result = result_text
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|text| truncate_middle_chars(text, MAX_SUBAGENT_RESULT_CHARS));
+        Self {
+            task_id: task_id.clone(),
+            call_id: task_id,
+            command: bounded_label,
+            output_file,
+            status: Some(status),
+            exit_code: None,
+            summary: truncate_middle_chars(&summary, MAX_SUMMARY_CHARS),
+            tail_preview: None,
+            action_hint: None,
+            result,
+            usage: None,
+            worktree: None,
+        }
+    }
 }
 
 impl ContextualUserFragment for BackgroundTaskNotification {

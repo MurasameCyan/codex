@@ -98,6 +98,7 @@ impl ElicitationClientService {
         client_info: ClientInfo,
         send_elicitation: SendElicitation,
         pause_state: ElicitationPauseState,
+        progress_handler: Arc<Mutex<Option<crate::rmcp_client::SendProgress>>>,
     ) -> Self {
         let supports_openai_form = client_info
             .capabilities
@@ -123,6 +124,7 @@ impl ElicitationClientService {
             handler: LoggingClientHandler::new(
                 client_info,
                 clone_send_elicitation(Arc::clone(&send_elicitation)),
+                progress_handler,
             ),
             supports_openai_form,
             supports_openai_elicitation_form,

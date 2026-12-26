@@ -794,13 +794,30 @@ pub(crate) async fn apply_bespoke_event_handling(
             // compatibility consumers.
             // App-server v2 receives the canonical TurnItem::McpToolCall lifecycle instead.
         }
+        EventMsg::McpToolCallProgress(event) => {
+            conversation
+                .record_mcp_task_progress(
+                    &event.call_id,
+                    event.message.clone(),
+                    event.progress,
+                    event.total,
+                )
+                .await;
+            let notification = item_event_to_server_notification(
+                EventMsg::McpToolCallProgress(event),
+                &conversation_id.to_string(),
+                &event_turn_id,
+            );
+            outgoing.send_server_notification(notification).await;
+        }
         msg @ (EventMsg::AgentMessageContentDelta(_)
         | EventMsg::PlanDelta(_)
         | EventMsg::ReasoningContentDelta(_)
         | EventMsg::ReasoningRawContentDelta(_)
         | EventMsg::AgentReasoningSectionBreak(_)
         | EventMsg::SubagentToolCallProgress(_)
-        | EventMsg::SubagentTaskUpdated(_)) => {
+        | EventMsg::SubagentTaskUpdated(_)
+        | EventMsg::McpTaskUpdated(_)) => {
             let notification = item_event_to_server_notification(
                 msg,
                 &conversation_id.to_string(),

@@ -1486,6 +1486,7 @@ impl Session {
                 // published after SessionConfigured so MCP events follow it.
                 mcp_runtime,
                 mcp_handler_cache: Default::default(),
+                mcp_background_tasks: crate::mcp_background_tasks::McpBackgroundTaskManager::new(),
                 unified_exec_manager: UnifiedExecProcessManager::new(
                     config.background_terminal_max_timeout,
                 ),

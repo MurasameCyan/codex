@@ -581,6 +581,9 @@ pub(crate) struct ChatWidget {
     running_commands: HashMap<String, RunningCommand>,
     subagent_tasks: HashMap<String, codex_app_server_protocol::SubagentTask>,
     foreground_subagent_calls: HashSet<String>,
+    mcp_tasks: HashMap<String, codex_app_server_protocol::McpTask>,
+    foreground_mcp_calls: HashSet<String>,
+    pending_background_kinds: Option<(bool, bool, bool)>,
     suppressed_exec_calls: HashSet<String>,
     interrupted_unified_exec_calls: HashSet<String>,
     skills_all: Vec<SkillMetadata>,
@@ -940,7 +943,8 @@ impl ChatWidget {
         }
         self.sync_background_tasks_footer_state();
         self.bottom_pane
-            .update_agents_view_list(tasks, available_agents);
+            .update_agents_view_list(tasks.clone(), available_agents);
+        self.bottom_pane.update_tasks_view_agents(tasks);
         self.request_redraw();
     }
 
@@ -951,13 +955,18 @@ impl ChatWidget {
     ) {
         self.subagent_tasks
             .insert(task.agent_id.clone(), task.clone());
-        self.bottom_pane.update_agents_view_detail(task, transcript);
+        self.bottom_pane
+            .update_agents_view_detail(task.clone(), transcript.clone());
+        self.bottom_pane
+            .update_tasks_view_agent_detail(task, transcript);
         self.request_redraw();
     }
 
     pub(crate) fn update_agents_view_detail_error(&mut self, agent_id: &str, message: String) {
         self.bottom_pane
-            .update_agents_view_detail_error(agent_id, message);
+            .update_agents_view_detail_error(agent_id, message.clone());
+        self.bottom_pane
+            .update_tasks_view_agent_detail_error(agent_id, message);
         self.request_redraw();
     }
 
@@ -965,8 +974,113 @@ impl ChatWidget {
         self.subagent_tasks.values().cloned().collect()
     }
 
+    pub(crate) fn cached_mcp_tasks(&self) -> Vec<codex_app_server_protocol::McpTask> {
+        self.mcp_tasks.values().cloned().collect()
+    }
+
+    pub(crate) fn cached_background_terminals(
+        &self,
+    ) -> Vec<codex_app_server_protocol::ThreadBackgroundTerminal> {
+        self.unified_exec_processes
+            .iter()
+            .filter(|process| {
+                !self
+                    .foreground_unified_exec_calls
+                    .contains(&process.call_id)
+            })
+            .map(
+                |process| codex_app_server_protocol::ThreadBackgroundTerminal {
+                    item_id: process.call_id.clone(),
+                    process_id: process.key.clone(),
+                    command: process.command_display.clone(),
+                    cwd: self.config.cwd.clone().into(),
+                    output_file: None,
+                    started_at_ms: None,
+                    os_pid: None,
+                    cpu_percent: None,
+                    rss_kb: None,
+                },
+            )
+            .collect()
+    }
+
     pub(crate) fn has_active_agents_view(&self) -> bool {
         self.bottom_pane.has_active_agents_view()
+    }
+
+    pub(crate) fn has_active_tasks_view(&self) -> bool {
+        self.bottom_pane.has_active_tasks_view()
+    }
+
+    pub(crate) fn show_tasks_view(&mut self, initial_tab: crate::bottom_pane::TasksViewTab) {
+        let shells = self.cached_background_terminals();
+        let agents = self.cached_subagent_tasks();
+        let mcp_tasks = self.cached_mcp_tasks();
+        self.bottom_pane
+            .show_tasks_view(shells, agents, mcp_tasks, initial_tab);
+        self.request_redraw();
+    }
+
+    pub(crate) fn update_tasks_view_shells(
+        &mut self,
+        shells: Vec<codex_app_server_protocol::ThreadBackgroundTerminal>,
+    ) {
+        self.bottom_pane.update_tasks_view_shells(shells);
+        self.request_redraw();
+    }
+
+    pub(crate) fn update_tasks_view_shell_detail(
+        &mut self,
+        terminal: codex_app_server_protocol::ThreadBackgroundTerminal,
+        output: String,
+        total_bytes: u64,
+        truncated: bool,
+    ) {
+        self.bottom_pane
+            .update_tasks_view_shell_detail(terminal, output, total_bytes, truncated);
+        self.request_redraw();
+    }
+
+    pub(crate) fn update_tasks_view_shell_detail_error(
+        &mut self,
+        process_id: &str,
+        message: String,
+    ) {
+        self.bottom_pane
+            .update_tasks_view_shell_detail_error(process_id, message);
+        self.request_redraw();
+    }
+
+    pub(crate) fn update_tasks_view_mcp_tasks(
+        &mut self,
+        tasks: Vec<codex_app_server_protocol::McpTask>,
+    ) {
+        self.mcp_tasks.clear();
+        for task in &tasks {
+            self.mcp_tasks.insert(task.task_id.clone(), task.clone());
+        }
+        self.sync_background_tasks_footer_state();
+        self.bottom_pane.update_tasks_view_mcp_tasks(tasks);
+        self.request_redraw();
+    }
+
+    pub(crate) fn update_tasks_view_mcp_detail(
+        &mut self,
+        task: codex_app_server_protocol::McpTask,
+        output: String,
+        total_bytes: u64,
+        truncated: bool,
+    ) {
+        self.mcp_tasks.insert(task.task_id.clone(), task.clone());
+        self.bottom_pane
+            .update_tasks_view_mcp_detail(task, output, total_bytes, truncated);
+        self.request_redraw();
+    }
+
+    pub(crate) fn update_tasks_view_mcp_detail_error(&mut self, task_id: &str, message: String) {
+        self.bottom_pane
+            .update_tasks_view_mcp_detail_error(task_id, message);
+        self.request_redraw();
     }
 
     fn restore_retry_status_header_if_present(&mut self) {
@@ -1173,13 +1287,16 @@ impl ChatWidget {
     }
 
     fn flush_completed_command_activity(&mut self) {
-        if self
-            .transcript
-            .active_cell
-            .as_ref()
-            .and_then(|cell| cell.as_any().downcast_ref::<ExecCell>())
-            .is_some_and(|cell| !cell.is_active())
-        {
+        let should_flush = self.transcript.active_cell.as_ref().is_some_and(|cell| {
+            cell.as_any()
+                .downcast_ref::<ExecCell>()
+                .is_some_and(|exec| !exec.is_active())
+                || cell
+                    .as_any()
+                    .downcast_ref::<WebSearchCell>()
+                    .is_some_and(|ws| !ws.has_running_calls())
+        });
+        if should_flush {
             self.flush_active_cell();
         }
     }
@@ -1218,7 +1335,10 @@ impl ChatWidget {
                 .transcript
                 .active_cell
                 .as_ref()
-                .is_some_and(|active_cell| active_cell.as_any().is::<ExecCell>())
+                .is_some_and(|active_cell| {
+                    active_cell.as_any().is::<ExecCell>()
+                        || active_cell.as_any().is::<WebSearchCell>()
+                })
             && !cell.transcript_lines(history_width).is_empty()
         {
             self.flush_completed_command_activity();
@@ -1374,6 +1494,13 @@ impl ChatWidget {
                 exec.mark_failed();
             } else if let Some(tool) = cell.as_any_mut().downcast_mut::<McpToolCallCell>() {
                 tool.mark_failed();
+            } else if let Some(search) = cell.as_any_mut().downcast_mut::<WebSearchCell>() {
+                search.complete();
+            } else if let Some(img) = cell
+                .as_any_mut()
+                .downcast_mut::<history_cell::ImageGenerationCell>()
+            {
+                img.mark_failed();
             } else if let Some(subagent) = cell
                 .as_any_mut()
                 .downcast_mut::<history_cell::SubagentCell>()
@@ -1407,18 +1534,6 @@ impl ChatWidget {
             &self.config,
             self.session_network_proxy.as_ref(),
         ));
-    }
-
-    pub(crate) fn add_ps_output(&mut self) {
-        let processes = self
-            .unified_exec_processes
-            .iter()
-            .map(|process| history_cell::UnifiedExecProcessDetails {
-                command_display: process.command_display.clone(),
-                recent_chunks: process.recent_chunks.clone(),
-            })
-            .collect();
-        self.add_to_history(history_cell::new_unified_exec_processes_output(processes));
     }
 
     fn clean_background_terminals(&mut self) {

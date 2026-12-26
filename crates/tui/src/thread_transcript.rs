@@ -12,12 +12,19 @@ use crate::exec_command::split_command_string;
 use crate::git_action_directives::parse_assistant_markdown;
 use crate::history_cell::AgentMarkdownCell;
 use crate::history_cell::HistoryCell;
+use crate::history_cell::McpInvocation;
 use crate::history_cell::PlainHistoryCell;
 use crate::history_cell::PrefixedWrappedHistoryCell;
 use crate::history_cell::ReasoningSummaryCell;
+use crate::history_cell::SubagentCallEntry;
+use crate::history_cell::SubagentCell;
 use crate::history_cell::UserHistoryCell;
+use crate::history_cell::new_active_mcp_tool_call;
+use crate::history_cell::new_image_generation_call;
 use crate::history_cell::new_patch_apply_failure;
 use crate::history_cell::new_patch_events;
+use crate::history_cell::new_view_image_tool_call;
+use crate::history_cell::new_web_search_call;
 use crate::history_cell::split_reasoning_summary_parts;
 use crate::inline_visualization::InlineVisualizationContext;
 use crate::legacy_core::config::Config;
@@ -268,6 +275,108 @@ pub(crate) fn thread_turn_items_to_transcript_cells(
                     cells.push(Arc::new(new_patch_apply_failure(String::new())));
                 }
             }
+            ThreadItem::WebSearch(item) => {
+                cells.push(Arc::new(new_web_search_call(
+                    item.id,
+                    item.query,
+                    item.action
+                        .unwrap_or(codex_app_server_protocol::WebSearchAction::Other),
+                )));
+            }
+            ThreadItem::ImageView { path, .. } => {
+                cells.push(Arc::new(new_view_image_tool_call(path, cwd.as_path())));
+            }
+            ThreadItem::ImageGeneration(item) => {
+                cells.push(Arc::new(new_image_generation_call(
+                    item.id,
+                    &item.status,
+                    item.revised_prompt,
+                    item.saved_path,
+                )));
+            }
+            ThreadItem::McpToolCall {
+                id,
+                server,
+                tool,
+                status,
+                arguments,
+                result,
+                error,
+                duration_ms,
+                ..
+            } => {
+                let mut cell = new_active_mcp_tool_call(
+                    id,
+                    McpInvocation {
+                        server,
+                        tool,
+                        arguments: Some(arguments),
+                    },
+                    /*animations_enabled*/ false,
+                );
+                if status != codex_app_server_protocol::McpToolCallStatus::InProgress {
+                    let duration = Duration::from_millis(
+                        u64::try_from(duration_ms.unwrap_or_default().max(0)).unwrap_or_default(),
+                    );
+                    let call_result = match (result, error) {
+                        (_, Some(error)) => Err(error.message),
+                        (Some(result), None) => {
+                            let result = *result;
+                            Ok(codex_protocol::mcp::CallToolResult {
+                                content: result.content,
+                                structured_content: result.structured_content,
+                                is_error: Some(
+                                    status == codex_app_server_protocol::McpToolCallStatus::Failed,
+                                ),
+                                meta: None,
+                            })
+                        }
+                        (None, None) => Err("MCP tool call completed without a result".to_string()),
+                    };
+                    cell.complete(duration, call_result);
+                }
+                cells.push(Arc::new(cell));
+            }
+            ThreadItem::SubagentToolCall {
+                id,
+                tool,
+                status,
+                agent_id,
+                agent_type,
+                description,
+                run_in_background: is_background,
+                result_preview,
+                error,
+                tool_use_count,
+                total_tokens,
+                duration_ms,
+                ..
+            } => {
+                let now = std::time::Instant::now();
+                let entry = SubagentCallEntry {
+                    item_id: id,
+                    tool,
+                    agent_id,
+                    agent_type: agent_type.unwrap_or_else(|| "general-purpose".to_string()),
+                    description: description.unwrap_or_default(),
+                    status,
+                    is_background,
+                    tool_use_count,
+                    total_tokens,
+                    duration_ms,
+                    last_activity: None,
+                    result_preview,
+                    error,
+                    started_at: now,
+                    completed_at: (status
+                        != codex_app_server_protocol::SubagentToolCallStatus::InProgress)
+                        .then_some(now),
+                };
+                cells.push(Arc::new(SubagentCell::new(
+                    entry, /*animations_enabled*/ false,
+                    /*background_tasks_enabled*/ false,
+                )));
+            }
             other => {
                 if let Some(cell) = fallback_transcript_cell(&other) {
                     cells.push(Arc::new(cell));
@@ -290,16 +399,6 @@ fn fallback_transcript_cell(item: &ThreadItem) -> Option<PlainHistoryCell> {
                 .into()
             })
             .collect::<Vec<_>>(),
-        ThreadItem::McpToolCall {
-            server,
-            tool,
-            status,
-            ..
-        } => vec![
-            format!("mcp tool: {server}/{tool} · {status:?}")
-                .dim()
-                .into(),
-        ],
         ThreadItem::DynamicToolCall {
             namespace,
             tool,
@@ -312,57 +411,6 @@ fn fallback_transcript_cell(item: &ThreadItem) -> Option<PlainHistoryCell> {
                 .unwrap_or_else(|| tool.clone());
             vec![format!("tool: {name} · {status:?}").dim().into()]
         }
-        ThreadItem::SubagentToolCall {
-            tool,
-            agent_type,
-            description,
-            status,
-            ..
-        } => {
-            let tool_label = match tool {
-                codex_app_server_protocol::SubagentToolKind::Agent => "agent",
-                codex_app_server_protocol::SubagentToolKind::SendMessage => "send_message",
-                codex_app_server_protocol::SubagentToolKind::TaskStop => "task_stop",
-            };
-            let status_label = match status {
-                codex_app_server_protocol::SubagentToolCallStatus::InProgress => "running",
-                codex_app_server_protocol::SubagentToolCallStatus::AsyncLaunched => {
-                    "running in background"
-                }
-                codex_app_server_protocol::SubagentToolCallStatus::Completed => "completed",
-                codex_app_server_protocol::SubagentToolCallStatus::Failed => "failed",
-                codex_app_server_protocol::SubagentToolCallStatus::Killed => "stopped",
-            };
-            let label = description
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())
-                .or(agent_type.as_deref())
-                .unwrap_or("subagent");
-            vec![
-                format!("{tool_label}: {label} · {status_label}")
-                    .dim()
-                    .into(),
-            ]
-        }
-        ThreadItem::WebSearch(item) => {
-            vec![vec!["web search: ".dim(), item.query.clone().into()].into()]
-        }
-        ThreadItem::ImageView { path, .. } => {
-            let path = path.render_for_ui();
-            vec![format!("image: {path}").dim().into()]
-        }
-        ThreadItem::ImageGeneration(item) => {
-            let saved = item
-                .saved_path
-                .as_ref()
-                .map(|path| format!(" · {}", path.as_path().display()))
-                .unwrap_or_default();
-            vec![
-                format!("image generation: {}{saved}", item.status)
-                    .dim()
-                    .into(),
-            ]
-        }
         ThreadItem::EnteredReviewMode { review, .. } => {
             vec![vec!["review started: ".dim(), review.clone().into()].into()]
         }
@@ -374,6 +422,11 @@ fn fallback_transcript_cell(item: &ThreadItem) -> Option<PlainHistoryCell> {
         }
         ThreadItem::CommandExecution { .. }
         | ThreadItem::FileChange { .. }
+        | ThreadItem::McpToolCall { .. }
+        | ThreadItem::SubagentToolCall { .. }
+        | ThreadItem::WebSearch(_)
+        | ThreadItem::ImageView { .. }
+        | ThreadItem::ImageGeneration(_)
         | ThreadItem::UserMessage { .. }
         | ThreadItem::AgentMessage { .. }
         | ThreadItem::FunctionCallOutput { .. }

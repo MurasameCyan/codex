@@ -1,9 +1,8 @@
-//! Patch summaries and image-tool transcript helpers.
+//! Patch summary transcript helpers.
 
 use super::*;
 use crate::terminal_hyperlinks::remap_wrapped_line;
 use crate::wrapping::word_wrap_line;
-use codex_utils_path_uri::LegacyAppPathString;
 use std::sync::Mutex;
 
 #[derive(Debug)]
@@ -142,44 +141,6 @@ pub(crate) fn new_patch_apply_failure(stderr: String) -> PlainHistoryCell {
             },
         );
         lines.extend(output.lines);
-    }
-
-    PlainHistoryCell { lines }
-}
-
-pub(crate) fn new_view_image_tool_call(path: LegacyAppPathString, cwd: &Path) -> PlainHistoryCell {
-    let display_path = path
-        .to_inferred_path_uri()
-        .and_then(|path| path.to_abs_path().ok())
-        .map(|path| display_path_for(path.as_path(), cwd))
-        .unwrap_or_else(|| path.into_string());
-
-    let lines: Vec<Line<'static>> = vec![
-        vec!["• ".dim(), "Viewed Image".bold()].into(),
-        vec!["  └ ".dim(), display_path.dim()].into(),
-    ];
-
-    PlainHistoryCell { lines }
-}
-
-pub(crate) fn new_image_generation_call(
-    call_id: String,
-    status: &str,
-    revised_prompt: Option<String>,
-    saved_path: Option<AbsolutePathBuf>,
-) -> PlainHistoryCell {
-    let detail = revised_prompt.unwrap_or(call_id);
-    let heading = if status == "failed" {
-        vec!["✗ ".red().bold(), "Image generation failed".bold()].into()
-    } else {
-        vec!["● ".dim(), "Generated Image:".bold()].into()
-    };
-    let mut lines: Vec<Line<'static>> = vec![heading, vec!["  └ ".dim(), detail.dim()].into()];
-    if let Some(saved_path) = saved_path {
-        let saved_path = Url::from_file_path(saved_path.as_path())
-            .map(|url| url.to_string())
-            .unwrap_or_else(|_| saved_path.display().to_string());
-        lines.push(vec!["  └ ".dim(), "Saved to: ".dim(), saved_path.into()].into());
     }
 
     PlainHistoryCell { lines }
