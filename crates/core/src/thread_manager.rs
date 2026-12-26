@@ -1184,6 +1184,18 @@ impl ThreadManager {
         report
     }
 
+    /// Close the local thread-history SQLite pool, if this manager uses [`LocalThreadStore`].
+    pub async fn close_thread_store(&self) {
+        if let Some(local_store) = self
+            .state
+            .thread_store
+            .as_any()
+            .downcast_ref::<LocalThreadStore>()
+        {
+            local_store.close().await;
+        }
+    }
+
     /// Fork an existing thread by snapshotting rollout history according to
     /// `snapshot` and starting a new thread with identical configuration
     /// (unless overridden by the caller's `config`). The new thread will have

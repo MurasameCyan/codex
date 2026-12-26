@@ -294,3 +294,79 @@ async fn init_restores_independent_thread_timestamp_maxima() {
     runtime.close().await;
     let _ = tokio::fs::remove_dir_all(codex_home).await;
 }
+
+#[tokio::test]
+async fn close_removes_wal_and_shm_for_all_runtime_and_history_dbs() {
+    let codex_home = unique_temp_dir();
+    let sqlite = crate::SqliteConfig::new_for_testing(codex_home.as_path().abs());
+    let runtime = StateRuntime::init(sqlite.clone(), "test-provider".to_string())
+        .await
+        .expect("state runtime should initialize");
+
+    // Exercise writes across all five SQLite databases plus the detached queue connection.
+    let thread_id =
+        ThreadId::from_string("00000000-0000-0000-0000-000000000201").expect("valid thread id");
+    runtime
+        .upsert_thread(&test_thread_metadata(
+            &codex_home,
+            thread_id,
+            codex_home.clone(),
+        ))
+        .await
+        .expect("upsert thread");
+    runtime
+        .insert_logs(&[crate::LogEntry {
+            ts: 1,
+            ts_nanos: 0,
+            level: "INFO".to_string(),
+            target: "test".to_string(),
+            message: Some("log-row".to_string()),
+            feedback_log_body: Some("log-row".to_string()),
+            thread_id: Some(thread_id.to_string()),
+            process_uuid: Some("proc-1".to_string()),
+            module_path: None,
+            file: None,
+            line: None,
+        }])
+        .await
+        .expect("insert log");
+    runtime
+        .thread_queue()
+        .enqueue(thread_id, r#"{"text":"queued"}"#)
+        .await
+        .expect("enqueue item");
+    let _ = runtime
+        .thread_queue()
+        .change_version()
+        .await
+        .expect("queue change version");
+    let _ = runtime
+        .thread_goals()
+        .get_thread_goal(thread_id)
+        .await
+        .expect("query goals");
+    let history_pool = crate::open_thread_history_db(&sqlite)
+        .await
+        .expect("open thread history db");
+
+    crate::close_sqlite_pool(&history_pool).await;
+    drop(history_pool);
+    runtime.close().await;
+    drop(runtime);
+
+    for db_path in [
+        sqlite.state_db_path(),
+        sqlite.logs_db_path(),
+        sqlite.goals_db_path(),
+        sqlite.queue_db_path(),
+        sqlite.thread_history_db_path(),
+    ] {
+        assert!(db_path.exists(), "DB file missing at {}", db_path.display());
+        let wal = std::path::PathBuf::from(format!("{}-wal", db_path.display()));
+        let shm = std::path::PathBuf::from(format!("{}-shm", db_path.display()));
+        assert!(!wal.exists(), "WAL file remained at {}", wal.display());
+        assert!(!shm.exists(), "SHM file remained at {}", shm.display());
+    }
+
+    let _ = tokio::fs::remove_dir_all(codex_home).await;
+}

@@ -31,49 +31,60 @@ pub async fn run_session_queue_command(
 ) -> Result<String> {
     let codex_home = find_codex_home().wrap_err("failed to find Codex home")?;
     let explicit_remote = options.explicit_remote_endpoint.is_some();
-    let mut app_server =
+    let (mut app_server, state_db) =
         start_app_server_for_session_command(options, codex_home.to_path_buf()).await?;
-    if !explicit_remote
-        && app_server.uses_embedded_app_server()
-        && super::maybe_probe_default_daemon_socket(codex_home.as_path())
-            .await
-            .is_some()
-    {
-        return Err(eyre!(
-            "cannot queue through an embedded app server while a local app-server daemon is running; remove configuration overrides"
-        ));
-    }
-    let implicit_local_daemon = !explicit_remote && !app_server.uses_embedded_app_server();
-    let client_message_id = Uuid::now_v7().to_string();
-
-    let (thread_id, response) = match run_session_queue_action_with_app_server(
-        &mut app_server,
-        codex_home.as_path(),
-        &target,
-        &message,
-        &client_message_id,
-    )
-    .await
-    {
-        Err(error)
-            if (implicit_local_daemon || explicit_remote) && is_unsupported_queue_error(&error) =>
+    let result = async {
+        if !explicit_remote
+            && app_server.uses_embedded_app_server()
+            && super::maybe_probe_default_daemon_socket(codex_home.as_path())
+                .await
+                .is_some()
         {
-            let server = if explicit_remote {
-                "remote app server"
-            } else {
-                "local app-server daemon"
-            };
-            return Err(error.wrap_err(format!(
-                "the {server} does not support thread/queue/add; update or restart the {server}"
-            )));
+            return Err(eyre!(
+                "cannot queue through an embedded app server while a local app-server daemon is running; remove configuration overrides"
+            ));
         }
-        result => result?,
-    };
+        let implicit_local_daemon = !explicit_remote && !app_server.uses_embedded_app_server();
+        let client_message_id = Uuid::now_v7().to_string();
 
-    Ok(format!(
-        "Queued message {} for thread {}.",
-        response.queued_submission.id, thread_id
-    ))
+        let (thread_id, response) = match run_session_queue_action_with_app_server(
+            &mut app_server,
+            codex_home.as_path(),
+            &target,
+            &message,
+            &client_message_id,
+        )
+        .await
+        {
+            Err(error)
+                if (implicit_local_daemon || explicit_remote)
+                    && is_unsupported_queue_error(&error) =>
+            {
+                let server = if explicit_remote {
+                    "remote app server"
+                } else {
+                    "local app-server daemon"
+                };
+                return Err(error.wrap_err(format!(
+                    "the {server} does not support thread/queue/add; update or restart the {server}"
+                )));
+            }
+            result => result?,
+        };
+
+        Ok(format!(
+            "Queued message {} for thread {}.",
+            response.queued_submission.id, thread_id
+        ))
+    }
+    .await;
+    if let Err(err) = app_server.shutdown().await {
+        tracing::warn!(%err, "failed to shut down app server after session queue command");
+    }
+    if let Some(state_db) = state_db {
+        state_db.close().await;
+    }
+    result
 }
 
 pub(super) async fn run_session_queue_action_with_app_server(

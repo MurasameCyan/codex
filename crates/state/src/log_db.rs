@@ -22,7 +22,10 @@
 //! ```
 
 use std::future::Future;
+use std::sync::Arc;
 use std::sync::OnceLock;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 use std::time::SystemTime;
@@ -63,10 +66,6 @@ pub fn default_filter() -> Targets {
         // Avoid constructing backend diagnostics when no other layer needs them.
         .with_targets(SQLX_LOG_TARGETS.map(|target| (format!("{target}::"), LevelFilter::OFF)))
         .with_target("codex_rmcp_client", LevelFilter::INFO)
-        .with_target("opentelemetry-otlp", LevelFilter::OFF)
-        .with_target("opentelemetry-http", LevelFilter::OFF)
-        .with_target("tonic::transport", LevelFilter::WARN)
-        .with_target("tower::buffer", LevelFilter::WARN)
         .with_target("codex_otel.log_only", LevelFilter::OFF)
         .with_target("codex_otel.trace_safe", LevelFilter::OFF)
         .with_target("rmcp", LevelFilter::INFO)
@@ -126,6 +125,7 @@ where
 
 pub struct LogDbLayer {
     sender: mpsc::Sender<LogDbCommand>,
+    stopped: Arc<AtomicBool>,
     process_uuid: String,
 }
 
@@ -137,6 +137,7 @@ impl Clone for LogDbLayer {
     fn clone(&self) -> Self {
         Self {
             sender: self.sender.clone(),
+            stopped: Arc::clone(&self.stopped),
             process_uuid: self.process_uuid.clone(),
         }
     }
@@ -156,6 +157,7 @@ impl LogDbLayer {
         tokio::spawn(run_inserter(state_db, receiver, config));
         Self {
             sender,
+            stopped: Arc::new(AtomicBool::new(false)),
             process_uuid: current_process_log_uuid().to_string(),
         }
     }
@@ -163,6 +165,19 @@ impl LogDbLayer {
     pub async fn flush(&self) {
         let (tx, rx) = oneshot::channel();
         if self.sender.send(LogDbCommand::Flush(tx)).await.is_ok() {
+            let _ = rx.await;
+        }
+    }
+
+    /// Flush buffered log entries and stop the background SQLite inserter task.
+    ///
+    /// After shutdown completes, subsequent tracing events are ignored and the
+    /// background task drops its `Arc<StateRuntime>` handle so the database
+    /// pools can be checkpointed and closed cleanly.
+    pub async fn shutdown(&self) {
+        self.stopped.store(true, Ordering::Release);
+        let (tx, rx) = oneshot::channel();
+        if self.sender.send(LogDbCommand::Shutdown(tx)).await.is_ok() {
             let _ = rx.await;
         }
     }
@@ -227,6 +242,9 @@ where
     }
 
     fn on_event(&self, event: &Event<'_>, ctx: tracing_subscriber::layer::Context<'_, S>) {
+        if self.stopped.load(Ordering::Acquire) {
+            return;
+        }
         let metadata = event.metadata();
         let target = metadata.target();
         // SQLx can emit from both the inserter task and its separate worker threads.
@@ -242,10 +260,7 @@ where
         // `tracing-log` checks filters with the original log target before
         // dispatching an event whose tracing target is `log`, so the outer
         // target filter cannot reliably reject these bridged events.
-        // OTLP exporters and their HTTP adapters log every export. Recording
-        // those events would create another SQLite-write metric and keep the
-        // exporter active indefinitely, including when its queue is full.
-        if matches!(target, "log" | "opentelemetry-otlp" | "opentelemetry-http") {
+        if target == "log" {
             return;
         }
 
@@ -262,18 +277,6 @@ where
 
         let mut visitor = MessageVisitor::default();
         event.record(&mut visitor);
-        // OTLP gRPC connections run on their own task, so an unsolicited PING
-        // ACK can emit this benign warning after every otherwise successful
-        // export. Drop only that warning before queue/drop accounting; other
-        // HTTP/2 diagnostics must remain available to unrelated clients.
-        if target == "h2::proto::ping_pong"
-            && visitor
-                .message
-                .as_deref()
-                .is_some_and(|message| message.starts_with("recv PING ack that we never sent: "))
-        {
-            return;
-        }
         let thread_id = visitor
             .thread_id
             .clone()
@@ -313,6 +316,7 @@ where
 enum LogDbCommand {
     Entry(Box<LogEntry>),
     Flush(oneshot::Sender<()>),
+    Shutdown(oneshot::Sender<()>),
 }
 
 #[derive(Debug)]
@@ -465,6 +469,12 @@ async fn run_inserter(
                     Some(LogDbCommand::Flush(reply)) => {
                         flush(&state_db, &mut buffer).await;
                         let _ = reply.send(());
+                    }
+                    Some(LogDbCommand::Shutdown(reply)) => {
+                        flush(&state_db, &mut buffer).await;
+                        drop(state_db);
+                        let _ = reply.send(());
+                        return;
                     }
                     None => {
                         flush(&state_db, &mut buffer).await;

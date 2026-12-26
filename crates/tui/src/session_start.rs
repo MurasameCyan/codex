@@ -1,7 +1,5 @@
 //! Interactive recovery when starting an archived session.
 
-use crate::app::AppExitInfo;
-use crate::app::ExitReason;
 use crate::app_server_session::AppServerSession;
 use crate::app_server_session::AppServerStartedThread;
 use crate::app_server_session::ForkPermissionMode;
@@ -89,19 +87,6 @@ pub(crate) async fn complete_session_start(
         .await
         .map(Some)
         .map_err(|err| session_start_error(action.verb(), target, err))
-}
-
-pub(crate) async fn cancel_session_start(app_server: AppServerSession) -> AppExitInfo {
-    if let Err(err) = app_server.shutdown().await {
-        tracing::warn!("app-server shutdown failed: {err}");
-    }
-    AppExitInfo {
-        token_usage: Default::default(),
-        thread_id: None,
-        resume_hint: None,
-        disconnect_info: None,
-        exit_reason: ExitReason::UserRequested,
-    }
 }
 
 fn session_start_error(

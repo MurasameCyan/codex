@@ -5,7 +5,6 @@
 
 use super::*;
 use crate::session_start::SessionStartAction;
-use crate::session_start::cancel_session_start;
 use crate::session_start::complete_session_start;
 use crate::unarchive_prompt::run_unarchive_prompt;
 
@@ -154,16 +153,6 @@ impl App {
     ) -> Result<AppExitInfo> {
         use tokio_stream::StreamExt;
 
-        async fn shutdown_on_startup_error(
-            app_server: AppServerSession,
-            error: impl Into<color_eyre::eyre::Report>,
-        ) -> Result<AppExitInfo> {
-            if let Err(shutdown_error) = app_server.shutdown().await {
-                tracing::warn!("app-server shutdown failed: {shutdown_error}");
-            }
-            Err(error.into())
-        }
-
         fn render_startup_frame(app: &mut App, tui: &mut tui::Tui) -> Result<()> {
             app.chat_widget.pre_draw_tick();
             app.render_chat_widget_frame(tui, tui.terminal.last_known_screen_size)?;
@@ -174,6 +163,15 @@ impl App {
             Ok(())
         }
 
+        let user_cancelled_exit = || AppExitInfo {
+            token_usage: Default::default(),
+            thread_id: None,
+            resume_hint: None,
+            disconnect_info: None,
+            exit_reason: ExitReason::UserRequested,
+        };
+
+        let run_result: Result<AppExitInfo> = async {
         let mut local_settings = crate::local_settings::LocalSettings::from(&config);
         let startup_started_at = Instant::now();
         let (app_event_tx, mut app_event_rx) = unbounded_channel();
@@ -193,13 +191,11 @@ impl App {
             normalize_harness_overrides_for_cwd(harness_overrides, &config.cwd)?;
         let bootstrap = match startup_bootstrap {
             Some(bootstrap) => bootstrap,
-            None => match startup_draft
-                .run_until(tui, app_server.bootstrap(&config))
-                .await
-            {
-                Ok(bootstrap) => bootstrap?,
-                Err(err) => return shutdown_on_startup_error(app_server, err).await,
-            },
+            None => {
+                startup_draft
+                    .run_until(tui, app_server.bootstrap(&config))
+                    .await??
+            }
         };
         tracing::debug!(
             has_platform_family = app_server.app_server_platform_family().is_some(),
@@ -225,7 +221,7 @@ impl App {
             &session_selection,
             SessionSelection::StartFresh | SessionSelection::Exit
         ) {
-            match startup_draft
+            startup_draft
                 .run_until(
                     tui,
                     prepare_fresh_startup_config(
@@ -235,12 +231,7 @@ impl App {
                         &harness_overrides,
                     ),
                 )
-                .await
-            {
-                Ok(Ok(defaults_read)) => defaults_read,
-                Ok(Err(err)) => return shutdown_on_startup_error(app_server, err).await,
-                Err(err) => return shutdown_on_startup_error(app_server, err).await,
-            }
+                .await??
         } else {
             false
         };
@@ -250,9 +241,7 @@ impl App {
             &app_server_target,
             app_server.server_version(),
         );
-        if let Err(err) = startup_draft.flush_pending_events(tui).await {
-            return shutdown_on_startup_error(app_server, err).await;
-        }
+        startup_draft.flush_pending_events(tui).await?;
         let exit_info =
             if matches!(&session_selection, SessionSelection::Fork(_)) && config.model.is_none() {
                 None
@@ -268,13 +257,6 @@ impl App {
                 .await?
             };
         if let Some(exit_info) = exit_info {
-            app_server
-                .shutdown()
-                .await
-                .inspect_err(|err| {
-                    tracing::warn!("app-server shutdown failed: {err}");
-                })
-                .ok();
             return Ok(exit_info);
         }
         if let Some(updated_model) = config.model.clone() {
@@ -360,7 +342,7 @@ impl App {
                     managed_worktree.clone(),
                 );
                 // Count a startup tooltip once the initial chat widget can render it.
-                let startup_tooltip_override = match startup_draft
+                let startup_tooltip_override = startup_draft
                     .run_until(
                         tui,
                         prepare_startup_tooltip_override(
@@ -369,11 +351,7 @@ impl App {
                             is_first_run,
                         ),
                     )
-                    .await
-                {
-                    Ok(tooltip_override) => tooltip_override,
-                    Err(err) => return shutdown_on_startup_error(app_server, err).await,
-                };
+                    .await?;
                 let init = crate::chatwidget::ChatWidgetInit {
                     local_settings: local_settings.clone(),
                     config: config.clone(),
@@ -413,13 +391,9 @@ impl App {
                         &harness_overrides,
                     )
                 {
-                    return shutdown_on_startup_error(
-                        app_server,
-                        color_eyre::eyre::eyre!(
-                            "Permission overrides are not supported when resuming a remote task."
-                        ),
-                    )
-                    .await;
+                    return Err(color_eyre::eyre::eyre!(
+                        "Permission overrides are not supported when resuming a remote task."
+                    ));
                 }
                 if let Some(history_mode) = target_session.history_mode {
                     app_server.remember_thread_history_mode(target_session.thread_id, history_mode);
@@ -438,12 +412,12 @@ impl App {
                             model_settings,
                         ),
                     )
-                    .await
+                    .await?
                 {
-                    Ok(Ok(resumed)) => Ok(resumed),
-                    Ok(Err(err)) if crate::app_server_session::is_active_writer_error(&err) => {
+                    Ok(resumed) => Ok(resumed),
+                    Err(err) if crate::app_server_session::is_active_writer_error(&err) => {
                         read_only_thread = true;
-                        match startup_draft
+                        startup_draft
                             .run_until(
                                 tui,
                                 app_server.read_thread_for_viewing(
@@ -452,20 +426,12 @@ impl App {
                                     target_session.thread_id,
                                 ),
                             )
-                            .await
-                        {
-                            Ok(result) => result,
-                            Err(err) => return shutdown_on_startup_error(app_server, err).await,
-                        }
+                            .await?
                     }
-                    Ok(resumed) => resumed,
-                    Err(err) => return shutdown_on_startup_error(app_server, err).await,
+                    Err(err) => Err(err),
                 };
                 let resumed = if read_only_thread {
-                    match resumed {
-                        Ok(resumed) => resumed,
-                        Err(err) => return shutdown_on_startup_error(app_server, err).await,
-                    }
+                    resumed?
                 } else {
                     let action = SessionStartAction::Resume(model_settings);
                     let Some(resumed) = complete_session_start(
@@ -481,7 +447,7 @@ impl App {
                     )
                     .await?
                     else {
-                        return Ok(cancel_session_start(app_server).await);
+                        return Ok(user_cancelled_exit());
                     };
                     resumed
                 };
@@ -524,13 +490,9 @@ impl App {
                     && app_server_target.thread_params_mode()
                         == crate::app_server_session::ThreadParamsMode::Remote
                 {
-                    return shutdown_on_startup_error(
-                        app_server,
-                        color_eyre::eyre::eyre!(
-                            "Permission overrides are not supported when forking a remote task."
-                        ),
-                    )
-                    .await;
+                    return Err(color_eyre::eyre::eyre!(
+                        "Permission overrides are not supported when forking a remote task."
+                    ));
                 }
                 let permission_mode = if explicit_permission_override {
                     crate::app_server_session::ForkPermissionMode::OverrideFromCurrentConfig
@@ -542,7 +504,7 @@ impl App {
                     /*inc*/ 1,
                     &[("source", "cli_subcommand")],
                 );
-                let forked = match startup_draft
+                let forked = startup_draft
                     .run_until(
                         tui,
                         app_server.fork_thread_with_permission_mode(
@@ -552,11 +514,7 @@ impl App {
                             permission_mode,
                         ),
                     )
-                    .await
-                {
-                    Ok(forked) => forked,
-                    Err(err) => return shutdown_on_startup_error(app_server, err).await,
-                };
+                    .await?;
                 let action = SessionStartAction::Fork(permission_mode);
                 let Some(forked) = complete_session_start(
                     &mut app_server,
@@ -571,12 +529,10 @@ impl App {
                 )
                 .await?
                 else {
-                    return Ok(cancel_session_start(app_server).await);
+                    return Ok(user_cancelled_exit());
                 };
-                if let Some(worktree) = managed_worktree.as_ref()
-                    && let Err(err) = worktree.bind(forked.session.thread_id)
-                {
-                    return shutdown_on_startup_error(app_server, err).await;
+                if let Some(worktree) = managed_worktree.as_ref() {
+                    worktree.bind(forked.session.thread_id)?;
                 }
                 if config.model_reasoning_effort.is_none() {
                     config.model_reasoning_effort = forked.session.reasoning_effort.clone();
@@ -725,23 +681,18 @@ See the Codex keymap documentation for supported actions and examples."
             if read_only_thread {
                 app.chat_widget.show_external_writer_thread();
             }
-            match startup_draft
+            startup_draft
                 .run_until(
                     tui,
                     app.enqueue_primary_thread_session(started.session, started.turns),
                 )
-                .await
-            {
-                Ok(result) => result?,
-                Err(err) => return shutdown_on_startup_error(app_server, err).await,
-            }
+                .await??;
             if read_only_thread {
                 app.ensure_thread_channel(thread_id).mark_external_writer();
                 app.chat_widget.show_external_writer_thread();
             }
-            if !read_only_thread
-                && should_prompt_for_paused_goal_after_startup_resume
-                && let Err(err) = startup_draft
+            if !read_only_thread && should_prompt_for_paused_goal_after_startup_resume {
+                startup_draft
                     .run_until(
                         tui,
                         app.maybe_prompt_resume_paused_goal_after_resume(
@@ -749,9 +700,7 @@ See the Codex keymap documentation for supported actions and examples."
                             thread_id,
                         ),
                     )
-                    .await
-            {
-                return shutdown_on_startup_error(app_server, err).await;
+                    .await?;
             }
         }
         let initial_session_ms = initial_session_started_at.elapsed().as_millis();
@@ -790,24 +739,20 @@ See the Codex keymap documentation for supported actions and examples."
             }
         }
 
-        if let Err(err) = startup_draft.flush_pending_events(tui).await {
-            return shutdown_on_startup_error(app_server, err).await;
-        }
+        startup_draft.flush_pending_events(tui).await?;
         if Self::should_handle_active_thread_events(
             wait_for_initial_session_configured,
             app.active_thread_rx.is_some(),
-        ) && let Err(err) = app.drain_active_thread_events(tui).await
-        {
-            return shutdown_on_startup_error(app_server, err).await;
+        ) {
+            app.drain_active_thread_events(tui).await?;
         }
         if app_event_rx.is_empty()
             && !app.has_queued_startup_protected_request()
             && !app.startup_pending_protected_request
             && !app.chat_widget.has_active_view()
             && !app.chat_widget.has_pending_protected_request()
-            && let Err(err) = startup_draft.flush_pending_paste_newline(tui).await
         {
-            return shutdown_on_startup_error(app_server, err).await;
+            startup_draft.flush_pending_paste_newline(tui).await?;
         }
         let mut pending_startup_draft = Some(startup_draft.into_draft());
         if app_event_rx.is_empty() && !app.has_queued_startup_protected_request() {
@@ -825,9 +770,7 @@ See the Codex keymap documentation for supported actions and examples."
 
         let event_stream_started_at = Instant::now();
         tui.schedule_screen_size_recheck(Duration::ZERO);
-        if let Err(err) = render_startup_frame(&mut app, tui) {
-            return shutdown_on_startup_error(app_server, err).await;
-        }
+        render_startup_frame(&mut app, tui)?;
         let tui_events = tui.event_stream();
         tokio::pin!(tui_events);
         tracing::info!(
@@ -1106,22 +1049,25 @@ See the Codex keymap documentation for supported actions and examples."
                 }
             }
         };
+        let exit_reason = exit_reason_result?;
+        Ok(app.exit_info(exit_reason))
+        }
+        .await;
         if let Err(err) = app_server.shutdown().await {
             tracing::warn!(error = %err, "failed to shut down embedded app server");
         }
         let clear_result = tui.clear_for_exit();
-        let exit_reason = match exit_reason_result {
-            Ok(exit_reason) => {
+        match run_result {
+            Ok(exit_info) => {
                 clear_result?;
-                exit_reason
+                Ok(exit_info)
             }
             Err(err) => {
                 if let Err(clear_err) = clear_result {
                     tracing::warn!(error = %clear_err, "failed to clear terminal UI");
                 }
-                return Err(err);
+                Err(err)
             }
-        };
-        Ok(app.exit_info(exit_reason))
+        }
     }
 }

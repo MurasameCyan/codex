@@ -353,12 +353,6 @@ pub(super) async fn run_main_inner(
             codex_rollout::sqlite_telemetry_recorder(metrics.clone(), otel_originator.as_str());
         let _ = codex_state::install_process_db_telemetry(telemetry);
     }
-    let state_db = startup_draft
-        .run_until(init_state_db_for_app_server_target(
-            &config,
-            &app_server_target,
-        ))
-        .await??;
     let config_toml_log_dir_configured = config
         .config_layer_stack
         .effective_config()
@@ -441,7 +435,15 @@ pub(super) async fn run_main_inner(
 
     let otel_tracing_layer = otel.as_ref().and_then(|o| o.tracing_layer());
 
+    let mut state_db = startup_draft
+        .run_until(init_state_db_for_app_server_target(
+            &config,
+            &app_server_target,
+        ))
+        .await??;
+
     let log_db = state_db.clone().map(log_db::start);
+    let shutdown_log_db = log_db.clone();
     let log_db_layer = log_db
         .clone()
         .map(|layer| layer.with_filter(log_db::default_filter()));
@@ -465,7 +467,7 @@ pub(super) async fn run_main_inner(
         cli_kv_overrides,
         cloud_config_bundle,
         log_db,
-        state_db,
+        &mut state_db,
         environment_manager,
         managed_worktree.clone(),
         startup_draft,
@@ -486,6 +488,13 @@ pub(super) async fn run_main_inner(
             .await
     {
         warn!(error = %err, "failed to finish interactive telemetry shutdown");
+    }
+
+    if let Some(log_db) = shutdown_log_db {
+        log_db.shutdown().await;
+    }
+    if let Some(state_db) = state_db {
+        state_db.close().await;
     }
 
     app_result

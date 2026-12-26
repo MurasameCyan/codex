@@ -442,7 +442,13 @@ async fn run_resume_picker_with_launch_context(
     );
     let local_filter_cwd = local_picker_cwd_filter(&cwd_filter, uses_remote_filesystem);
     let provider_filter = ProviderFilter::All;
-    let runtime_keymap = picker_runtime_keymap(local_settings)?;
+    let runtime_keymap = match picker_runtime_keymap(local_settings) {
+        Ok(keymap) => keymap,
+        Err(err) => {
+            let _ = app_server.shutdown().await;
+            return Err(err);
+        }
+    };
     let options = SessionPickerRunOptions {
         show_all,
         filter_cwd: cwd_filter,
@@ -466,21 +472,18 @@ async fn run_resume_picker_with_launch_context(
         },
         chord_keymap: runtime_keymap.chords,
     };
-    run_session_picker_with_loader(
-        tui,
-        options,
-        spawn_app_server_page_loader(
-            uses_remote_filesystem,
-            app_server,
-            archive_request_handle,
-            include_non_interactive,
-            raw_reasoning_visibility(config),
-            (!uses_remote_workspace).then(|| config.clone()),
-            bg_tx,
-        ),
-        bg_rx,
-    )
-    .await
+    let (picker_loader, loader_handle) = spawn_app_server_page_loader(
+        uses_remote_filesystem,
+        app_server,
+        archive_request_handle,
+        include_non_interactive,
+        raw_reasoning_visibility(config),
+        (!uses_remote_workspace).then(|| config.clone()),
+        bg_tx,
+    );
+    let selection = run_session_picker_with_loader(tui, options, picker_loader, bg_rx).await;
+    let _ = loader_handle.await;
+    selection
 }
 
 pub async fn run_fork_picker_with_app_server(
@@ -502,7 +505,13 @@ pub async fn run_fork_picker_with_app_server(
     );
     let local_filter_cwd = local_picker_cwd_filter(&cwd_filter, uses_remote_filesystem);
     let provider_filter = picker_provider_filter(config, uses_remote_workspace);
-    let runtime_keymap = picker_runtime_keymap(local_settings)?;
+    let runtime_keymap = match picker_runtime_keymap(local_settings) {
+        Ok(keymap) => keymap,
+        Err(err) => {
+            let _ = app_server.shutdown().await;
+            return Err(err);
+        }
+    };
     let options = SessionPickerRunOptions {
         show_all,
         filter_cwd: cwd_filter,
@@ -526,21 +535,18 @@ pub async fn run_fork_picker_with_app_server(
         },
         chord_keymap: runtime_keymap.chords,
     };
-    run_session_picker_with_loader(
-        tui,
-        options,
-        spawn_app_server_page_loader(
-            uses_remote_filesystem,
-            app_server,
-            archive_request_handle,
-            /*include_non_interactive*/ false,
-            raw_reasoning_visibility(config),
-            (!uses_remote_workspace).then(|| config.clone()),
-            bg_tx,
-        ),
-        bg_rx,
-    )
-    .await
+    let (picker_loader, loader_handle) = spawn_app_server_page_loader(
+        uses_remote_filesystem,
+        app_server,
+        archive_request_handle,
+        /*include_non_interactive*/ false,
+        raw_reasoning_visibility(config),
+        (!uses_remote_workspace).then(|| config.clone()),
+        bg_tx,
+    );
+    let selection = run_session_picker_with_loader(tui, options, picker_loader, bg_rx).await;
+    let _ = loader_handle.await;
+    selection
 }
 
 async fn run_session_picker_with_loader(
@@ -693,10 +699,10 @@ fn spawn_app_server_page_loader(
     raw_reasoning_visibility: RawReasoningVisibility,
     config: Option<Config>,
     bg_tx: mpsc::UnboundedSender<BackgroundEvent>,
-) -> PickerLoader {
+) -> (PickerLoader, tokio::task::JoinHandle<()>) {
     let (request_tx, mut request_rx) = mpsc::unbounded_channel::<PickerLoadRequest>();
 
-    tokio::spawn(async move {
+    let handle = tokio::spawn(async move {
         let mut app_server = app_server;
         let mut page_cwd_filter = PageCwdFilter::default();
         while let Some(request) = request_rx.recv().await {
@@ -795,9 +801,12 @@ fn spawn_app_server_page_loader(
         }
     });
 
-    Arc::new(move |request: PickerLoadRequest| {
-        let _ = request_tx.send(request);
-    })
+    (
+        Arc::new(move |request: PickerLoadRequest| {
+            let _ = request_tx.send(request);
+        }),
+        handle,
+    )
 }
 
 /// Returns the human-readable column header for the given sort key.

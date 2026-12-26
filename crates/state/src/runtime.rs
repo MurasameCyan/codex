@@ -258,7 +258,7 @@ impl StateRuntime {
 
 async fn close_sqlite_pools(pools: &[&SqlitePool]) {
     for pool in pools {
-        pool.close().await;
+        close_sqlite_pool(pool).await;
     }
 }
 
@@ -328,50 +328,53 @@ pub async fn sqlite_integrity_check(
             deadline.map(|deadline| deadline.saturating_duration_since(Instant::now())),
         )
         .await?;
-    let mut connection = pool.acquire().await?;
-    if let Some(deadline) = deadline {
-        // Lock waits do not invoke the progress handler; share the remaining budget.
-        QueryBuilder::<Sqlite>::new("PRAGMA busy_timeout = ")
-            .push(
-                deadline
-                    .saturating_duration_since(Instant::now())
-                    .as_millis(),
-            )
-            .build()
-            .execute(&mut *connection)
-            .await?;
-        // Interrupt SQLite itself: dropping a timed-out future leaves its worker scanning.
-        connection
-            .lock_handle()
-            .await?
-            .set_progress_handler(/*num_ops*/ 1_000, move || Instant::now() < deadline);
-    }
-    let mut rows = Vec::<String>::new();
-    // Keep corruption rows even when a later step interrupts the scan.
-    let result = sqlx::query::<Sqlite>("PRAGMA integrity_check")
-        .try_map(|row| {
-            rows.push(row.try_get(/*index*/ 0)?);
-            Ok(())
-        })
-        .fetch_all(&mut *connection)
-        .await;
-    drop(connection);
-    pool.close().await;
-    match result {
-        Ok(_) => Ok(SqliteIntegrityCheck::Complete(rows)),
-        Err(sqlx::Error::Database(error))
-            if deadline.is_some()
-                && error.code().is_some_and(|code| {
-                    matches!(
-                        code.parse::<i32>().ok().map(|code| code & 0xff),
-                        Some(libsqlite3_sys::SQLITE_INTERRUPT | libsqlite3_sys::SQLITE_BUSY)
-                    )
-                }) =>
-        {
-            Ok(SqliteIntegrityCheck::TimedOut(rows))
+    let outcome = async {
+        let mut connection = pool.acquire().await?;
+        if let Some(deadline) = deadline {
+            // Lock waits do not invoke the progress handler; share the remaining budget.
+            QueryBuilder::<Sqlite>::new("PRAGMA busy_timeout = ")
+                .push(
+                    deadline
+                        .saturating_duration_since(Instant::now())
+                        .as_millis(),
+                )
+                .build()
+                .execute(&mut *connection)
+                .await?;
+            // Interrupt SQLite itself: dropping a timed-out future leaves its worker scanning.
+            connection
+                .lock_handle()
+                .await?
+                .set_progress_handler(/*num_ops*/ 1_000, move || Instant::now() < deadline);
         }
-        Err(error) => Err(error.into()),
+        let mut rows = Vec::<String>::new();
+        // Keep corruption rows even when a later step interrupts the scan.
+        let result = sqlx::query::<Sqlite>("PRAGMA integrity_check")
+            .try_map(|row| {
+                rows.push(row.try_get(/*index*/ 0)?);
+                Ok(())
+            })
+            .fetch_all(&mut *connection)
+            .await;
+        match result {
+            Ok(_) => Ok(SqliteIntegrityCheck::Complete(rows)),
+            Err(sqlx::Error::Database(error))
+                if deadline.is_some()
+                    && error.code().is_some_and(|code| {
+                        matches!(
+                            code.parse::<i32>().ok().map(|code| code & 0xff),
+                            Some(libsqlite3_sys::SQLITE_INTERRUPT | libsqlite3_sys::SQLITE_BUSY)
+                        )
+                    }) =>
+            {
+                Ok(SqliteIntegrityCheck::TimedOut(rows))
+            }
+            Err(error) => Err(error.into()),
+        }
     }
+    .await;
+    pool.close().await;
+    outcome
 }
 
 #[cfg(test)]

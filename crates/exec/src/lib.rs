@@ -207,7 +207,6 @@ impl RequestIdSequencer {
 
 struct ExecRunArgs {
     in_process_start_args: InProcessClientStartArgs,
-    state_db: Option<StateDbHandle>,
     command: Option<ExecCommand>,
     config: Config,
     resume_approvals_reviewer_override: Option<codex_app_server_protocol::ApprovalsReviewer>,
@@ -607,7 +606,6 @@ pub async fn run_main(cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Result
     let local_runtime_paths = local_runtime_paths.with_allowed_symlinked_codex_home(
         codex_config::allowed_symlinked_codex_home(&config.config_layer_stack, &config.codex_home),
     );
-    let state_db = codex_core::init_state_db(&config).await;
     let environment_manager = if run_loader_overrides.ignore_user_config {
         EnvironmentManager::from_env(Some(local_runtime_paths), config.http_client_factory())
             .await?
@@ -627,7 +625,7 @@ pub async fn run_main(cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Result
         strict_config,
         cloud_config_bundle: run_cloud_config_bundle,
         log_db: None,
-        state_db: state_db.clone(),
+        state_db: None,
         environment_manager: std::sync::Arc::new(environment_manager),
         config_warnings,
         session_source: SessionSource::Exec,
@@ -641,7 +639,6 @@ pub async fn run_main(cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Result
     };
     run_exec_session(ExecRunArgs {
         in_process_start_args,
-        state_db,
         command,
         config,
         resume_approvals_reviewer_override,
@@ -736,10 +733,14 @@ async fn load_bootstrap_config_or_exit(
     }
 }
 
+enum ExecSessionOutcome {
+    Success,
+    ExitWithFailure,
+}
+
 async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
     let ExecRunArgs {
-        in_process_start_args,
-        state_db,
+        mut in_process_start_args,
         command,
         config,
         resume_approvals_reviewer_override,
@@ -870,12 +871,18 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
         std::process::exit(1);
     }
 
-    let mut request_ids = RequestIdSequencer::new();
-    let mut client = InProcessAppServerClient::start(in_process_start_args)
-        .await
-        .map_err(|err| {
-            anyhow::anyhow!("failed to initialize in-process app-server client: {err}")
-        })?;
+    let state_db = codex_core::init_state_db(&config).await;
+    in_process_start_args.state_db = state_db.clone();
+    let is_fork_only = matches!(initial_operation, InitialOperation::ForkOnly);
+    let outcome = async {
+        let mut request_ids = RequestIdSequencer::new();
+        let mut client = InProcessAppServerClient::start(in_process_start_args)
+            .await
+            .map_err(|err| {
+                anyhow::anyhow!("failed to initialize in-process app-server client: {err}")
+            })?;
+
+        let session_result: anyhow::Result<ExecSessionOutcome> = async {
 
     // Resolve resume and fork through existing app-server thread lifecycle APIs.
     let (primary_thread_id, fallback_session_configured) = if let Some(ExecCommand::Resume(args)) =
@@ -1026,12 +1033,7 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
             request_shutdown(&client, &mut request_ids, &primary_thread_id_for_span)
                 .await
                 .map_err(anyhow::Error::msg)?;
-            client
-                .shutdown()
-                .await
-                .map_err(|err| anyhow::anyhow!("in-process app-server shutdown failed: {err}"))?;
-            event_processor.print_final_output();
-            return Ok(());
+            return Ok(ExecSessionOutcome::Success);
         }
         InitialOperation::UserTurn {
             items,
@@ -1254,15 +1256,37 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
         }
     }
 
-    if let Err(err) = client.shutdown().await {
-        warn!("in-process app-server shutdown failed: {err}");
-    }
-    event_processor.print_final_output();
-    if error_seen {
-        std::process::exit(1);
-    }
+        Ok(if error_seen {
+            ExecSessionOutcome::ExitWithFailure
+        } else {
+            ExecSessionOutcome::Success
+        })
+        }
+        .await;
 
-    Ok(())
+        let shutdown_result = client.shutdown().await;
+        if let Err(err) = shutdown_result {
+            if is_fork_only && session_result.is_ok() {
+                return Err(anyhow::anyhow!(
+                    "in-process app-server shutdown failed: {err}"
+                ));
+            }
+            warn!("in-process app-server shutdown failed: {err}");
+        }
+        if session_result.is_ok() {
+            event_processor.print_final_output();
+        }
+        session_result
+    }
+    .await;
+
+    if let Some(state_db) = state_db {
+        state_db.close().await;
+    }
+    match outcome? {
+        ExecSessionOutcome::Success => Ok(()),
+        ExecSessionOutcome::ExitWithFailure => std::process::exit(1),
+    }
 }
 
 async fn start_thread(

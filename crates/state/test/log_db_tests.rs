@@ -1,4 +1,5 @@
 use std::io;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
 
@@ -278,6 +279,7 @@ async fn event_queue_drops_new_entries_when_full() {
     let (sender, mut receiver) = mpsc::channel(1);
     let layer = LogDbLayer {
         sender,
+        stopped: Arc::new(AtomicBool::new(false)),
         process_uuid: "process-1".to_string(),
     };
 
@@ -288,7 +290,7 @@ async fn event_queue_drops_new_entries_when_full() {
         LogDbCommand::Entry(entry) => {
             assert_eq!(entry.message.as_deref(), Some("first-queued-log"));
         }
-        LogDbCommand::Flush(_) => panic!("expected queued entry"),
+        LogDbCommand::Flush(_) | LogDbCommand::Shutdown(_) => panic!("expected queued entry"),
     }
     assert!(receiver.try_recv().is_err());
 }
@@ -298,6 +300,7 @@ async fn flush_waits_for_queue_capacity_and_receiver_processing() {
     let (sender, mut receiver) = mpsc::channel(1);
     let layer = LogDbLayer {
         sender,
+        stopped: Arc::new(AtomicBool::new(false)),
         process_uuid: "process-1".to_string(),
     };
 
@@ -316,7 +319,7 @@ async fn flush_waits_for_queue_capacity_and_receiver_processing() {
         LogDbCommand::Entry(entry) => {
             assert_eq!(entry.message.as_deref(), Some("queued-before-flush"));
         }
-        LogDbCommand::Flush(_) => panic!("expected queued entry"),
+        LogDbCommand::Flush(_) | LogDbCommand::Shutdown(_) => panic!("expected queued entry"),
     }
 
     match receiver.recv().await.expect("flush command") {
@@ -324,11 +327,66 @@ async fn flush_waits_for_queue_capacity_and_receiver_processing() {
             assert!(!flush_task.is_finished());
             let _ = reply.send(());
         }
-        LogDbCommand::Entry(_) => panic!("expected flush command"),
+        LogDbCommand::Entry(_) | LogDbCommand::Shutdown(_) => panic!("expected flush command"),
     }
 
     tokio::time::timeout(std::time::Duration::from_secs(1), &mut flush_task)
         .await
         .expect("flush task completes")
         .expect("flush task succeeds");
+}
+
+#[tokio::test]
+async fn shutdown_flushes_logs_releases_runtime_and_removes_wal_files() {
+    let codex_home = temp_codex_home();
+    let sqlite = crate::SqliteConfig::new_for_testing(codex_home.as_path().abs());
+    let runtime = StateRuntime::init(sqlite.clone(), "test-provider".to_string())
+        .await
+        .expect("initialize runtime");
+    let layer = start(runtime.clone());
+
+    let guard = tracing_subscriber::registry()
+        .with(
+            layer
+                .clone()
+                .with_filter(Targets::new().with_default(tracing::Level::TRACE)),
+        )
+        .set_default();
+
+    tracing::info!("before-shutdown");
+    layer.shutdown().await;
+    // Shutdown is idempotent and ignores subsequent tracing events.
+    tracing::info!("after-shutdown");
+    layer.shutdown().await;
+    drop(guard);
+
+    let logs = runtime
+        .query_logs(&crate::LogQuery::default())
+        .await
+        .expect("query logs after shutdown");
+    assert_eq!(
+        logs.iter()
+            .map(|row| row.message.as_deref())
+            .collect::<Vec<_>>(),
+        vec![Some("before-shutdown")]
+    );
+
+    assert_eq!(Arc::strong_count(&runtime), 1);
+
+    runtime.close().await;
+    drop(runtime);
+
+    for db_path in [
+        sqlite.state_db_path(),
+        sqlite.logs_db_path(),
+        sqlite.goals_db_path(),
+        sqlite.queue_db_path(),
+    ] {
+        let wal = PathBuf::from(format!("{}-wal", db_path.display()));
+        let shm = PathBuf::from(format!("{}-shm", db_path.display()));
+        assert!(!wal.exists(), "WAL file remained at {}", wal.display());
+        assert!(!shm.exists(), "SHM file remained at {}", shm.display());
+    }
+
+    let _ = tokio::fs::remove_dir_all(codex_home).await;
 }

@@ -26,6 +26,7 @@ use codex_config::LoaderOverrides;
 use codex_exec_server::EnvironmentManager;
 use codex_exec_server::ExecServerRuntimePaths;
 use codex_protocol::ThreadId;
+use codex_rollout::state_db::StateDbHandle;
 use codex_utils_cli::CliConfigOverrides;
 use codex_utils_home_dir::find_codex_home;
 use color_eyre::eyre::Result;
@@ -80,15 +81,25 @@ pub async fn run_session_archive_command(
     options: SessionArchiveCommandOptions,
 ) -> Result<String> {
     let codex_home = find_codex_home().wrap_err("failed to find Codex home")?;
-    let mut app_server =
+    let (mut app_server, state_db) =
         start_app_server_for_session_command(options, codex_home.to_path_buf()).await?;
-    run_session_archive_action_with_app_server(
+    let result = run_session_archive_action_with_app_server(
         &mut app_server,
         codex_home.as_path(),
         action,
         &target,
     )
-    .await
+    .await;
+    if let Err(err) = app_server.shutdown().await {
+        tracing::warn!(
+            %err,
+            "failed to shut down app server after session archive command"
+        );
+    }
+    if let Some(state_db) = state_db {
+        state_db.close().await;
+    }
+    result
 }
 
 async fn run_session_archive_action_with_app_server(
@@ -220,7 +231,7 @@ fn confirm_session_delete(target: &ResolvedSessionTarget) -> Result<bool> {
 pub(super) async fn start_app_server_for_session_command(
     options: SessionArchiveCommandOptions,
     codex_home: PathBuf,
-) -> Result<AppServerSession> {
+) -> Result<(AppServerSession, Option<StateDbHandle>)> {
     let SessionArchiveCommandOptions {
         cli,
         arg0_paths,
@@ -338,7 +349,7 @@ pub(super) async fn start_app_server_for_session_command(
     let mut state_db = super::init_state_db_for_app_server_target(&config, &app_server_target)
         .await
         .wrap_err("failed to initialize state database")?;
-    let app_server = super::start_app_server(
+    let app_server = match super::start_app_server(
         &mut app_server_target,
         arg0_paths,
         config,
@@ -350,11 +361,21 @@ pub(super) async fn start_app_server_for_session_command(
         &mut state_db,
         environment_manager,
     )
-    .await?;
-    Ok(
+    .await
+    {
+        Ok(app_server) => app_server,
+        Err(err) => {
+            if let Some(state_db) = state_db {
+                state_db.close().await;
+            }
+            return Err(err);
+        }
+    };
+    Ok((
         AppServerSession::new(app_server, app_server_target.thread_params_mode())
             .with_remote_cwd_override(remote_cwd_override),
-    )
+        state_db,
+    ))
 }
 
 #[cfg(test)]

@@ -99,7 +99,9 @@ use tracing::warn;
 
 const IN_PROCESS_CONNECTION_ID: ConnectionId = ConnectionId(0);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
-// Covers both bounded runtime drains plus the analytics client's 25-second best-effort flush.
+// Covers processor background task drain (10s), thread shutdown (10s), and SQLite close.
+const PROCESSOR_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(25);
+// Covers processor drain plus outbound shutdown.
 const SHUTDOWN_ACK_TIMEOUT: Duration = Duration::from_secs(35);
 /// Default bounded channel capacity for in-process runtime queues.
 pub const DEFAULT_IN_PROCESS_CHANNEL_CAPACITY: usize = CHANNEL_CAPACITY;
@@ -376,12 +378,19 @@ pub async fn start(mut args: InProcessStartArgs) -> IoResult<InProcessClientHand
     let initialize = args.initialize.clone();
     let client = start_uninitialized(args).await?;
 
-    let initialize_response = client
+    let initialize_response = match client
         .request(ClientRequest::Initialize {
             request_id: RequestId::Integer(0),
             params: initialize,
         })
-        .await?;
+        .await
+    {
+        Ok(response) => response,
+        Err(err) => {
+            let _ = client.shutdown().await;
+            return Err(err);
+        }
+    };
     if let Err(error) = initialize_response {
         let _ = client.shutdown().await;
         return Err(IoError::new(
@@ -389,7 +398,10 @@ pub async fn start(mut args: InProcessStartArgs) -> IoResult<InProcessClientHand
             format!("in-process initialize failed: {}", error.message),
         ));
     }
-    client.notify(ClientNotification::Initialized)?;
+    if let Err(err) = client.notify(ClientNotification::Initialized) {
+        let _ = client.shutdown().await;
+        return Err(err);
+    }
 
     Ok(client)
 }
@@ -428,7 +440,6 @@ async fn start_uninitialized(args: InProcessStartArgs) -> IoResult<InProcessClie
         let (outgoing_tx, outgoing_rx) = mpsc::channel::<OutgoingEnvelope>(channel_capacity);
         let analytics_events_client =
             analytics_events_client_from_config(Arc::clone(&auth_manager), args.config.as_ref());
-        let analytics_events_flush_client = analytics_events_client.clone();
         let outgoing_message_sender = Arc::new(OutgoingMessageSender::new(
             outgoing_tx,
             analytics_events_client.clone(),
@@ -755,7 +766,7 @@ async fn start_uninitialized(args: InProcessStartArgs) -> IoResult<InProcessClie
             )));
         }
 
-        if let Err(_elapsed) = timeout(SHUTDOWN_TIMEOUT, &mut processor_handle).await {
+        if let Err(_elapsed) = timeout(PROCESSOR_SHUTDOWN_TIMEOUT, &mut processor_handle).await {
             processor_handle.abort();
             let _ = processor_handle.await;
         }
@@ -764,8 +775,6 @@ async fn start_uninitialized(args: InProcessStartArgs) -> IoResult<InProcessClie
             outbound_handle.abort();
             let _ = outbound_handle.await;
         }
-
-        analytics_events_flush_client.flush().await;
 
         if let Some(done_tx) = shutdown_ack {
             let _ = done_tx.send(());

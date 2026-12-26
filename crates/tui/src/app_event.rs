@@ -955,9 +955,6 @@ pub(crate) enum AppEvent {
         response_tx: tokio::sync::oneshot::Sender<Result<FeatureWriteResult, String>>,
     },
 
-    /// Save an enable prompt on the app server without changing the current thread.
-    EnableFeatureForNewThreads(Feature),
-
     /// Update whether the world-writable directories warning has been acknowledged.
     #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     UpdateWorldWritableWarningAcknowledged(bool),

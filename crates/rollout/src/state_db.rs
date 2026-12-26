@@ -258,6 +258,7 @@ async fn require_backfill_complete(
                 "backfill_incomplete",
                 /*telemetry_override*/ None,
             );
+            runtime.close().await;
             None
         }
         Err(err) => {
@@ -270,6 +271,7 @@ async fn require_backfill_complete(
                 "db_error",
                 /*telemetry_override*/ None,
             );
+            runtime.close().await;
             None
         }
     }

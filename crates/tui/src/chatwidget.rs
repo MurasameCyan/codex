@@ -1137,38 +1137,6 @@ impl ChatWidget {
         }
     }
 
-    pub(crate) fn open_feature_enable_prompt(&mut self, feature: Feature) {
-        let (label, name) = match feature {
-            Feature::Collab => ("Subagents", "subagents"),
-            _ => return,
-        };
-        self.bottom_pane.show_selection_view(SelectionViewParams {
-            title: Some(format!("Enable {name}?")),
-            subtitle: Some(format!("{label} are disabled in this TUI session.")),
-            footer_hint: Some(standard_popup_hint_line()),
-            items: vec![
-                SelectionItem {
-                    name: "Yes, enable".to_string(),
-                    description: Some(
-                        "Save on the server for new threads. This thread is unchanged.".to_string(),
-                    ),
-                    actions: vec![Box::new(move |tx| {
-                        tx.send(AppEvent::EnableFeatureForNewThreads(feature));
-                    })],
-                    dismiss_on_select: true,
-                    ..Default::default()
-                },
-                SelectionItem {
-                    name: "Not now".to_string(),
-                    description: Some(format!("Keep {name} disabled.")),
-                    dismiss_on_select: true,
-                    ..Default::default()
-                },
-            ],
-            ..Default::default()
-        });
-    }
-
     pub(crate) fn set_token_info(&mut self, info: Option<TokenUsageInfo>) {
         match info {
             Some(info) => self.apply_token_info(info),

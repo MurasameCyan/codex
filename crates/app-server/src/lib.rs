@@ -638,6 +638,7 @@ pub async fn run_main_with_transport_options(
     };
 
     let log_db = state_db.clone().map(log_db::start);
+    let shutdown_log_db = log_db.clone();
     let shutdown_state_db = state_db.clone();
     let log_db_layer = log_db
         .clone()
@@ -654,6 +655,7 @@ pub async fn run_main_with_transport_options(
             None => error!("{}", warning.summary),
         }
     }
+    let server_result: IoResult<()> = async {
     let installation_id = resolve_installation_id(&config.codex_home).await?;
     let transport_shutdown_token = CancellationToken::new();
     let mut transport_accept_handles = Vec::<JoinHandle<()>>::new();
@@ -1067,11 +1069,18 @@ pub async fn run_main_with_transport_options(
     for handle in transport_accept_handles {
         let _ = handle.await;
     }
+    Ok(())
+    }
+    .await;
+
+    if let Some(log_db) = shutdown_log_db {
+        log_db.shutdown().await;
+    }
     if let Some(state_db) = shutdown_state_db {
         state_db.close().await;
     }
 
-    Ok(())
+    server_result
 }
 
 struct SqliteRecoveryNotice {

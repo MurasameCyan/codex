@@ -479,7 +479,9 @@ async fn start_app_server(
             Err(err) if matches!(target, AppServerTarget::LocalDaemon { .. }) => {
                 tracing::debug!(%err, "local daemon connection failed; starting embedded app server");
                 *target = AppServerTarget::Embedded;
-                *state_db = init_state_db_for_app_server_target(&config, target).await?;
+                if state_db.is_none() {
+                    *state_db = init_state_db_for_app_server_target(&config, target).await?;
+                }
             }
             Err(err) => return Err(err),
         }
@@ -994,7 +996,7 @@ async fn run_ratatui_app(
     cli_kv_overrides: Vec<(String, toml::Value)>,
     cloud_config_bundle: CloudConfigBundleLoader,
     log_db: Option<log_db::LogDbLayer>,
-    mut state_db: Option<StateDbHandle>,
+    state_db: &mut Option<StateDbHandle>,
     environment_manager: Arc<EnvironmentManager>,
     managed_worktree: Option<ManagedTuiWorktree>,
     startup_draft: startup_draft::StartupDraft,
@@ -1019,218 +1021,45 @@ async fn run_ratatui_app(
     // Initialize high-fidelity session event logging if enabled.
     session_log::maybe_init(&initial_config);
 
-    let startup_app_server = startup_draft
-        .run_until(
-            &mut tui,
-            start_app_server(
-                &mut app_server_target,
-                arg0_paths.clone(),
-                initial_config.clone(),
-                cli_kv_overrides.clone(),
-                loader_overrides.clone(),
-                strict_config,
-                cloud_config_bundle.clone(),
-                log_db.clone(),
-                &mut state_db,
-                environment_manager.clone(),
-            ),
-        )
-        .await;
-    let app_server_session = match startup_app_server {
-        Ok(Ok(app_server)) => {
-            AppServerSession::new(app_server, app_server_target.thread_params_mode())
-                .with_local_codex_home(&initial_config.codex_home)
-        }
-        Ok(Err(err)) => {
-            let _ = tui.clear_for_exit();
-            terminal_restore_guard.restore_silently();
-            session_log::log_session_end();
-            return Err(err);
-        }
-        Err(err) => {
-            let _ = tui.clear_for_exit();
-            terminal_restore_guard.restore_silently();
-            session_log::log_session_end();
-            return Err(err.into());
-        }
+    struct StartupReady {
+        alt_screen_behavior: AltScreenBehavior,
+        config: Config,
+        current_cwd: PathBuf,
+        prompt: Option<String>,
+        images: Vec<PathBuf>,
+        session_selection: resume_picker::SessionSelection,
+        should_show_trust_screen: bool,
+        should_prompt_windows_sandbox_nux_at_startup: bool,
+        startup_elapsed_before_app: Duration,
+        startup_bootstrap: Option<app_server_session::AppServerBootstrap>,
+        startup_hooks_browser: Option<codex_app_server_protocol::HooksListEntry>,
     }
-    .with_remote_cwd_override(remote_cwd_override.clone());
-    let remote_project_trust =
-        if uses_remote_workspace && let Some(remote_cwd) = remote_cwd_override.as_deref() {
-            match startup_draft
-                .run_until(
-                    &mut tui,
-                    config_update::read_remote_project_trust(
-                        app_server_session.request_handle(),
-                        remote_cwd,
-                    ),
-                )
-                .await
-            {
-                Ok(Ok(remote_project_trust)) => remote_project_trust,
-                Ok(Err(err)) => {
-                    shutdown_startup_session(
-                        &mut tui,
-                        Some(app_server_session),
-                        &mut terminal_restore_guard,
-                    )
-                    .await;
-                    return Err(err);
-                }
-                Err(err) => {
-                    shutdown_startup_session(
-                        &mut tui,
-                        Some(app_server_session),
-                        &mut terminal_restore_guard,
-                    )
-                    .await;
-                    return Err(err.into());
-                }
-            }
-        } else {
-            None
-        };
-    let mut app_server = Some(app_server_session);
-    let should_show_trust_screen_flag = remote_project_trust.is_some()
-        || (!uses_remote_workspace && should_show_trust_screen(&initial_config));
-    #[cfg(target_os = "windows")]
-    let mut trust_decision_was_made = false;
-    let startup_model_provider = initial_config.model_provider_id.clone();
-    let (login_status, mut startup_account) = {
-        let Some(active_app_server) = app_server.as_mut() else {
-            unreachable!("app server should exist when auth is required");
-        };
-        let login_status = startup_draft
-            .run_until(&mut tui, get_login_status(active_app_server))
-            .await;
-        match login_status {
-            Ok(Ok((login_status, account))) => (login_status, Some(account)),
-            Ok(Err(err)) => {
-                shutdown_startup_session(&mut tui, app_server.take(), &mut terminal_restore_guard)
-                    .await;
-                return Err(err);
-            }
-            Err(err) => {
-                shutdown_startup_session(&mut tui, app_server.take(), &mut terminal_restore_guard)
-                    .await;
-                return Err(err.into());
-            }
-        }
-    };
-    let requires_openai_auth = startup_account
-        .as_ref()
-        .is_some_and(|account| account.requires_openai_auth);
-    let should_show_onboarding = should_show_onboarding(
-        login_status,
-        requires_openai_auth,
-        should_show_trust_screen_flag,
-    );
 
-    let config = if should_show_onboarding {
-        if let Err(err) = startup_draft.flush_pending_events(&mut tui).await {
-            shutdown_startup_session(&mut tui, app_server.take(), &mut terminal_restore_guard)
-                .await;
-            return Err(err.into());
-        }
-        // Authentication can change while any interactive onboarding screen is open.
-        startup_account = None;
-        let show_login_screen = should_show_login_screen(login_status, requires_openai_auth);
-        let onboarding_result = run_onboarding_app(
-            OnboardingScreenArgs {
-                show_login_screen,
-                show_trust_screen: should_show_trust_screen_flag,
-                remote_project_trust,
-                login_status,
-                app_server_request_handle: app_server
-                    .as_ref()
-                    .map(AppServerSession::request_handle),
-                config: initial_config.clone(),
-            },
-            if show_login_screen {
-                app_server.as_mut()
-            } else {
-                None
-            },
-            &mut tui,
-        )
-        .await;
-        let onboarding_result = match onboarding_result {
-            Ok(onboarding_result) => onboarding_result,
-            Err(err) => {
-                shutdown_startup_session(&mut tui, app_server.take(), &mut terminal_restore_guard)
-                    .await;
-                return Err(err);
-            }
-        };
-        if onboarding_result.should_exit {
-            shutdown_startup_session(&mut tui, app_server.take(), &mut terminal_restore_guard)
-                .await;
-            let _ = tui.terminal.clear();
-            return Ok(AppExitInfo {
+    enum StartupOutcome {
+        Ready(Box<StartupReady>),
+        Exit {
+            info: AppExitInfo,
+            clear_terminal: bool,
+        },
+    }
+
+    let user_requested_exit = |clear_terminal: bool| {
+        Ok(StartupOutcome::Exit {
+            info: AppExitInfo {
                 token_usage: crate::token_usage::TokenUsage::default(),
                 thread_id: None,
                 resume_hint: None,
                 disconnect_info: None,
                 exit_reason: ExitReason::UserRequested,
-            });
-        }
-        #[cfg(target_os = "windows")]
-        {
-            trust_decision_was_made =
-                !uses_remote_workspace && onboarding_result.directory_trust_persisted;
-        }
-        let reloaded_config = startup_draft
-            .run_until(&mut tui, async {
-                // Reload config when persisted trust or auth changes alter the current process.
-                Ok::<_, std::io::Error>(
-                    if !uses_remote_workspace
-                        && (onboarding_result.directory_trust_persisted || show_login_screen)
-                    {
-                        load_config_or_exit_with_fallback_cwd(
-                            cli_kv_overrides.clone(),
-                            overrides.clone(),
-                            loader_overrides.clone(),
-                            cloud_config_bundle.clone(),
-                            strict_config,
-                            /*fallback_cwd*/ None,
-                            managed_worktree.as_ref(),
-                        )
-                        .await
-                    } else {
-                        initial_config
-                    },
-                )
-            })
-            .await;
-        match reloaded_config {
-            Ok(Ok(config)) => config,
-            Ok(Err(err)) | Err(err) => {
-                shutdown_startup_session(&mut tui, app_server.take(), &mut terminal_restore_guard)
-                    .await;
-                return Err(err.into());
-            }
-        }
-    } else {
-        initial_config
+            },
+            clear_terminal,
+        })
     };
-    startup_draft.apply_config(&config);
-    if !(cli.resume_picker || cli.fork_picker)
-        && let Err(err) = startup_draft.show(&mut tui)
-    {
-        shutdown_startup_session(&mut tui, app_server.take(), &mut terminal_restore_guard).await;
-        return Err(err.into());
-    }
 
-    let missing_session_exit =
-        |id_str: &str,
-         action: &str,
-         tui: &mut Tui,
-         terminal_restore_guard: &mut TerminalRestoreGuard| {
-            error!("Error finding conversation path: {id_str}");
-            terminal_restore_guard.restore_silently();
-            session_log::log_session_end();
-            let _ = tui.terminal.clear();
-            Ok(AppExitInfo {
+    let missing_session_exit = |id_str: &str, action: &str| {
+        error!("Error finding conversation path: {id_str}");
+        Ok(StartupOutcome::Exit {
+            info: AppExitInfo {
                 token_usage: crate::token_usage::TokenUsage::default(),
                 thread_id: None,
                 resume_hint: None,
@@ -1238,61 +1067,240 @@ async fn run_ratatui_app(
                 exit_reason: ExitReason::Fatal(format!(
                     "No saved session found with ID {id_str}. Run `codex {action}` without an ID to choose from existing sessions."
                 )),
-            })
-        };
+            },
+            clear_terminal: true,
+        })
+    };
 
-    let use_fork = cli.fork_picker || cli.fork_last || cli.fork_session_id.is_some();
-    let session_selection = if use_fork {
-        if let Some(id_str) = cli.fork_session_id.as_deref() {
-            let Some(startup_app_server) = app_server.as_mut() else {
-                unreachable!("app server should be initialized for --fork <id>");
+    let mut app_server: Option<AppServerSession> = None;
+    let startup_outcome: color_eyre::Result<StartupOutcome> = async {
+        let initial_app_server = startup_draft
+            .run_until(
+                &mut tui,
+                start_app_server(
+                    &mut app_server_target,
+                    arg0_paths.clone(),
+                    initial_config.clone(),
+                    cli_kv_overrides.clone(),
+                    loader_overrides.clone(),
+                    strict_config,
+                    cloud_config_bundle.clone(),
+                    log_db.clone(),
+                    state_db,
+                    environment_manager.clone(),
+                ),
+            )
+            .await??;
+        app_server = Some(
+            AppServerSession::new(initial_app_server, app_server_target.thread_params_mode())
+                .with_local_codex_home(&initial_config.codex_home)
+                .with_remote_cwd_override(remote_cwd_override.clone()),
+        );
+        let remote_project_trust =
+            if uses_remote_workspace && let Some(remote_cwd) = remote_cwd_override.as_deref() {
+                let request_handle = app_server
+                    .as_ref()
+                    .expect("app server should be initialized")
+                    .request_handle();
+                startup_draft
+                    .run_until(
+                        &mut tui,
+                        config_update::read_remote_project_trust(request_handle, remote_cwd),
+                    )
+                    .await??
+            } else {
+                None
             };
-            let lookup = startup_draft
+        let should_show_trust_screen_flag = remote_project_trust.is_some()
+            || (!uses_remote_workspace && should_show_trust_screen(&initial_config));
+        #[cfg(target_os = "windows")]
+        let mut trust_decision_was_made = false;
+        let startup_model_provider = initial_config.model_provider_id.clone();
+        let (login_status, mut startup_account) = {
+            let active_app_server = app_server
+                .as_mut()
+                .expect("app server should exist when auth is required");
+            let (login_status, account) = startup_draft
+                .run_until(&mut tui, get_login_status(active_app_server))
+                .await??;
+            (login_status, Some(account))
+        };
+        let requires_openai_auth = startup_account
+            .as_ref()
+            .is_some_and(|account| account.requires_openai_auth);
+        let should_show_onboarding = should_show_onboarding(
+            login_status,
+            requires_openai_auth,
+            should_show_trust_screen_flag,
+        );
+
+        let config = if should_show_onboarding {
+            startup_draft.flush_pending_events(&mut tui).await?;
+            // Authentication can change while any interactive onboarding screen is open.
+            startup_account = None;
+            let show_login_screen = should_show_login_screen(login_status, requires_openai_auth);
+            let onboarding_result = run_onboarding_app(
+                OnboardingScreenArgs {
+                    show_login_screen,
+                    show_trust_screen: should_show_trust_screen_flag,
+                    remote_project_trust,
+                    login_status,
+                    app_server_request_handle: app_server
+                        .as_ref()
+                        .map(AppServerSession::request_handle),
+                    config: initial_config.clone(),
+                },
+                if show_login_screen {
+                    app_server.as_mut()
+                } else {
+                    None
+                },
+                &mut tui,
+            )
+            .await?;
+            if onboarding_result.should_exit {
+                return user_requested_exit(/*clear_terminal*/ true);
+            }
+            #[cfg(target_os = "windows")]
+            {
+                trust_decision_was_made =
+                    !uses_remote_workspace && onboarding_result.directory_trust_persisted;
+            }
+            startup_draft
+                .run_until(&mut tui, async {
+                    // Reload config when persisted trust or auth changes alter the current process.
+                    Ok::<_, std::io::Error>(
+                        if !uses_remote_workspace
+                            && (onboarding_result.directory_trust_persisted || show_login_screen)
+                        {
+                            load_config_or_exit_with_fallback_cwd(
+                                cli_kv_overrides.clone(),
+                                overrides.clone(),
+                                loader_overrides.clone(),
+                                cloud_config_bundle.clone(),
+                                strict_config,
+                                /*fallback_cwd*/ None,
+                                managed_worktree.as_ref(),
+                            )
+                            .await
+                        } else {
+                            initial_config
+                        },
+                    )
+                })
+                .await??
+        } else {
+            initial_config
+        };
+        startup_draft.apply_config(&config);
+        if !(cli.resume_picker || cli.fork_picker) {
+            startup_draft.show(&mut tui)?;
+        }
+
+        let use_fork = cli.fork_picker || cli.fork_last || cli.fork_session_id.is_some();
+        let session_selection = if use_fork {
+            if let Some(id_str) = cli.fork_session_id.as_deref() {
+                let startup_app_server = app_server
+                    .as_mut()
+                    .expect("app server should be initialized for --fork <id>");
+                let target_session = startup_draft
+                    .run_until(
+                        &mut tui,
+                        lookup_session_target_with_app_server(
+                            startup_app_server,
+                            &config,
+                            id_str,
+                            CwdPromptAction::Fork,
+                        ),
+                    )
+                    .await??;
+                match target_session {
+                    Some(target_session) => resume_picker::SessionSelection::Fork(target_session),
+                    None => return missing_session_exit(id_str, "fork"),
+                }
+            } else if cli.fork_last {
+                let filter_cwd = latest_session_cwd_filter(
+                    uses_remote_workspace,
+                    remote_cwd_override.as_deref(),
+                    &config,
+                    cli.fork_show_all,
+                );
+                let startup_app_server = app_server
+                    .as_mut()
+                    .expect("app server should be initialized for --fork --last");
+                let target_session = startup_draft
+                    .run_until(
+                        &mut tui,
+                        lookup_latest_session_target_with_app_server(
+                            uses_remote_workspace_or_environment(
+                                &app_server_target,
+                                &environment_manager,
+                            ),
+                            startup_app_server,
+                            &config,
+                            filter_cwd,
+                            /*include_non_interactive*/ false,
+                            CwdPromptAction::Fork,
+                        ),
+                    )
+                    .await??;
+                match target_session {
+                    Some(target_session) => resume_picker::SessionSelection::Fork(target_session),
+                    None => resume_picker::SessionSelection::StartFresh,
+                }
+            } else if cli.fork_picker {
+                startup_draft.flush_pending_events(&mut tui).await?;
+                let picker_app_server = app_server
+                    .take()
+                    .expect("app server should be initialized for --fork picker");
+                match resume_picker::run_fork_picker_with_app_server(
+                    uses_remote_workspace_or_environment(&app_server_target, &environment_manager),
+                    &mut tui,
+                    &config,
+                    &crate::local_settings::LocalSettings::from(&config),
+                    cli.fork_show_all,
+                    picker_app_server,
+                )
+                .await?
+                {
+                    resume_picker::SessionSelection::Exit => {
+                        return user_requested_exit(/*clear_terminal*/ false);
+                    }
+                    other => other,
+                }
+            } else {
+                resume_picker::SessionSelection::StartFresh
+            }
+        } else if let Some(id_str) = cli.resume_session_id.as_deref() {
+            let startup_app_server = app_server
+                .as_mut()
+                .expect("app server should be initialized for --resume <id>");
+            let target_session = startup_draft
                 .run_until(
                     &mut tui,
                     lookup_session_target_with_app_server(
                         startup_app_server,
                         &config,
                         id_str,
-                        CwdPromptAction::Fork,
+                        CwdPromptAction::Resume,
                     ),
                 )
-                .await;
-            let target_session = match lookup {
-                Ok(result) => result?,
-                Err(err) => {
-                    shutdown_startup_session(
-                        &mut tui,
-                        app_server.take(),
-                        &mut terminal_restore_guard,
-                    )
-                    .await;
-                    return Err(err.into());
-                }
-            };
+                .await??;
             match target_session {
-                Some(target_session) => resume_picker::SessionSelection::Fork(target_session),
-                None => {
-                    shutdown_app_server_if_present(app_server.take()).await;
-                    return missing_session_exit(
-                        id_str,
-                        "fork",
-                        &mut tui,
-                        &mut terminal_restore_guard,
-                    );
-                }
+                Some(target_session) => resume_picker::SessionSelection::Resume(target_session),
+                None => return missing_session_exit(id_str, "resume"),
             }
-        } else if cli.fork_last {
+        } else if cli.resume_last {
             let filter_cwd = latest_session_cwd_filter(
                 uses_remote_workspace,
                 remote_cwd_override.as_deref(),
                 &config,
-                cli.fork_show_all,
+                cli.resume_show_all,
             );
-            let Some(startup_app_server) = app_server.as_mut() else {
-                unreachable!("app server should be initialized for --fork --last");
-            };
-            let lookup = startup_draft
+            let startup_app_server = app_server
+                .as_mut()
+                .expect("app server should be initialized for --resume --last");
+            let target_session = startup_draft
                 .run_until(
                     &mut tui,
                     lookup_latest_session_target_with_app_server(
@@ -1303,470 +1311,317 @@ async fn run_ratatui_app(
                         startup_app_server,
                         &config,
                         filter_cwd,
-                        /*include_non_interactive*/ false,
-                        CwdPromptAction::Fork,
+                        cli.resume_include_non_interactive,
+                        CwdPromptAction::Resume,
                     ),
                 )
-                .await;
-            let target_session = match lookup {
-                Ok(result) => result?,
-                Err(err) => {
-                    shutdown_startup_session(
-                        &mut tui,
-                        app_server.take(),
-                        &mut terminal_restore_guard,
-                    )
-                    .await;
-                    return Err(err.into());
-                }
-            };
+                .await??;
             match target_session {
-                Some(target_session) => resume_picker::SessionSelection::Fork(target_session),
+                Some(target_session) => resume_picker::SessionSelection::Resume(target_session),
                 None => resume_picker::SessionSelection::StartFresh,
             }
-        } else if cli.fork_picker {
-            if let Err(err) = startup_draft.flush_pending_events(&mut tui).await {
-                shutdown_startup_session(&mut tui, app_server.take(), &mut terminal_restore_guard)
-                    .await;
-                return Err(err.into());
-            }
-            let Some(app_server) = app_server.take() else {
-                unreachable!("app server should be initialized for --fork picker");
-            };
-            match resume_picker::run_fork_picker_with_app_server(
+        } else if cli.resume_picker {
+            startup_draft.flush_pending_events(&mut tui).await?;
+            let picker_app_server = app_server
+                .take()
+                .expect("app server should be initialized for --resume picker");
+            match resume_picker::run_resume_picker_with_app_server(
                 uses_remote_workspace_or_environment(&app_server_target, &environment_manager),
                 &mut tui,
                 &config,
                 &crate::local_settings::LocalSettings::from(&config),
-                cli.fork_show_all,
-                app_server,
+                cli.resume_show_all,
+                cli.resume_include_non_interactive,
+                picker_app_server,
             )
             .await?
             {
                 resume_picker::SessionSelection::Exit => {
-                    let _ = tui.clear_for_exit();
-                    terminal_restore_guard.restore_silently();
-                    session_log::log_session_end();
-                    return Ok(AppExitInfo {
-                        token_usage: crate::token_usage::TokenUsage::default(),
-                        thread_id: None,
-                        resume_hint: None,
-                        disconnect_info: None,
-                        exit_reason: ExitReason::UserRequested,
-                    });
+                    return user_requested_exit(/*clear_terminal*/ false);
                 }
                 other => other,
             }
         } else {
             resume_picker::SessionSelection::StartFresh
+        };
+
+        startup_draft.update_session_selection(&mut tui, &session_selection)?;
+
+        if matches!(
+            &session_selection,
+            resume_picker::SessionSelection::Resume(_) | resume_picker::SessionSelection::Fork(_)
+        ) {
+            startup_draft.flush_pending_events(&mut tui).await?;
         }
-    } else if let Some(id_str) = cli.resume_session_id.as_deref() {
-        let Some(startup_app_server) = app_server.as_mut() else {
-            unreachable!("app server should be initialized for --resume <id>");
-        };
-        let lookup = startup_draft
-            .run_until(
-                &mut tui,
-                lookup_session_target_with_app_server(
-                    startup_app_server,
-                    &config,
-                    id_str,
-                    CwdPromptAction::Resume,
-                ),
-            )
-            .await;
-        let target_session = match lookup {
-            Ok(result) => result?,
-            Err(err) => {
-                shutdown_startup_session(&mut tui, app_server.take(), &mut terminal_restore_guard)
-                    .await;
-                return Err(err.into());
-            }
-        };
-        match target_session {
-            Some(target_session) => resume_picker::SessionSelection::Resume(target_session),
-            None => {
-                shutdown_app_server_if_present(app_server.take()).await;
-                return missing_session_exit(
-                    id_str,
-                    "resume",
-                    &mut tui,
-                    &mut terminal_restore_guard,
-                );
-            }
-        }
-    } else if cli.resume_last {
-        let filter_cwd = latest_session_cwd_filter(
-            uses_remote_workspace,
-            remote_cwd_override.as_deref(),
-            &config,
-            cli.resume_show_all,
-        );
-        let Some(startup_app_server) = app_server.as_mut() else {
-            unreachable!("app server should be initialized for --resume --last");
-        };
-        let lookup = startup_draft
-            .run_until(
-                &mut tui,
-                lookup_latest_session_target_with_app_server(
-                    uses_remote_workspace_or_environment(&app_server_target, &environment_manager),
-                    startup_app_server,
-                    &config,
-                    filter_cwd,
-                    cli.resume_include_non_interactive,
-                    CwdPromptAction::Resume,
-                ),
-            )
-            .await;
-        let target_session = match lookup {
-            Ok(result) => result?,
-            Err(err) => {
-                shutdown_startup_session(&mut tui, app_server.take(), &mut terminal_restore_guard)
-                    .await;
-                return Err(err.into());
-            }
-        };
-        match target_session {
-            Some(target_session) => resume_picker::SessionSelection::Resume(target_session),
-            None => resume_picker::SessionSelection::StartFresh,
-        }
-    } else if cli.resume_picker {
-        if let Err(err) = startup_draft.flush_pending_events(&mut tui).await {
-            shutdown_startup_session(&mut tui, app_server.take(), &mut terminal_restore_guard)
-                .await;
-            return Err(err.into());
-        }
-        let Some(app_server) = app_server.take() else {
-            unreachable!("app server should be initialized for --resume picker");
-        };
-        match resume_picker::run_resume_picker_with_app_server(
-            uses_remote_workspace_or_environment(&app_server_target, &environment_manager),
+
+        let current_cwd = config.cwd.clone();
+        let fallback_cwd = match resolve_startup_resume_or_fork_cwd(
             &mut tui,
             &config,
-            &crate::local_settings::LocalSettings::from(&config),
-            cli.resume_show_all,
-            cli.resume_include_non_interactive,
-            app_server,
+            app_server.as_mut(),
+            &session_selection,
+            cli.cwd.as_deref(),
+            uses_remote_workspace,
+            uses_remote_workspace_or_environment(&app_server_target, &environment_manager),
         )
         .await?
         {
-            resume_picker::SessionSelection::Exit => {
-                let _ = tui.clear_for_exit();
-                terminal_restore_guard.restore_silently();
-                session_log::log_session_end();
-                return Ok(AppExitInfo {
-                    token_usage: crate::token_usage::TokenUsage::default(),
-                    thread_id: None,
-                    resume_hint: None,
-                    disconnect_info: None,
-                    exit_reason: ExitReason::UserRequested,
-                });
+            ResolveCwdOutcome::Continue(cwd) => cwd,
+            ResolveCwdOutcome::ContinueAfterPrompt(cwd) => {
+                // Another daemon client can change authentication while this prompt is open.
+                startup_account = None;
+                Some(cwd)
             }
-            other => other,
+            ResolveCwdOutcome::Exit => return user_requested_exit(/*clear_terminal*/ false),
+        };
+
+        if cli.resume_picker || cli.fork_picker {
+            startup_draft.show(&mut tui)?;
         }
-    } else {
-        resume_picker::SessionSelection::StartFresh
-    };
 
-    if let Err(err) = startup_draft.update_session_selection(&mut tui, &session_selection) {
-        shutdown_startup_session(&mut tui, app_server.take(), &mut terminal_restore_guard).await;
-        return Err(err.into());
-    }
+        let picker_cancelled_without_selection = matches!(
+            session_selection,
+            resume_picker::SessionSelection::StartFresh
+        ) && (cli.resume_picker || cli.fork_picker);
 
-    if matches!(
-        &session_selection,
-        resume_picker::SessionSelection::Resume(_) | resume_picker::SessionSelection::Fork(_)
-    ) && let Err(err) = startup_draft.flush_pending_events(&mut tui).await
-    {
-        shutdown_startup_session(&mut tui, app_server.take(), &mut terminal_restore_guard).await;
-        return Err(err.into());
-    }
+        let mut config = match &session_selection {
+            resume_picker::SessionSelection::Resume(_)
+            | resume_picker::SessionSelection::Fork(_) => {
+                startup_draft
+                    .run_until(
+                        &mut tui,
+                        load_config_or_exit_with_fallback_cwd(
+                            cli_kv_overrides.clone(),
+                            overrides.clone(),
+                            loader_overrides.clone(),
+                            cloud_config_bundle.clone(),
+                            strict_config,
+                            fallback_cwd,
+                            managed_worktree.as_ref(),
+                        ),
+                    )
+                    .await?
+            }
+            resume_picker::SessionSelection::StartFresh if picker_cancelled_without_selection => {
+                startup_draft
+                    .run_until(
+                        &mut tui,
+                        load_config_or_exit(
+                            cli_kv_overrides.clone(),
+                            overrides.clone(),
+                            loader_overrides.clone(),
+                            cloud_config_bundle.clone(),
+                            strict_config,
+                        ),
+                    )
+                    .await?
+            }
+            _ => config,
+        };
+        startup_draft.apply_config(&config);
 
-    let current_cwd = config.cwd.clone();
-    let fallback_cwd = match resolve_startup_resume_or_fork_cwd(
-        &mut tui,
-        &config,
-        app_server.as_mut(),
-        &session_selection,
-        cli.cwd.as_deref(),
-        uses_remote_workspace,
-        uses_remote_workspace_or_environment(&app_server_target, &environment_manager),
-    )
-    .await
-    {
-        Ok(ResolveCwdOutcome::Continue(cwd)) => cwd,
-        Ok(ResolveCwdOutcome::ContinueAfterPrompt(cwd)) => {
-            // Another daemon client can change authentication while this prompt is open.
+        let local_settings = crate::local_settings::LocalSettings::from(&config);
+        // Configure syntax highlighting theme from the final config — onboarding
+        // and resume/fork can both reload config with a different tui_theme, so
+        // this must happen after the last possible reload.
+        if let Some(w) = crate::render::highlight::set_theme_override(
+            local_settings.tui.theme.clone(),
+            find_codex_home().ok().map(AbsolutePathBuf::into_path_buf),
+        ) {
+            config.startup_warnings.push(w);
+        }
+
+        set_default_client_residency_requirement(config.enforce_residency.value());
+        let should_show_trust_screen = should_show_trust_screen(&config);
+        #[cfg(target_os = "windows")]
+        let windows_sandbox_level = crate::windows_sandbox::level_from_config(&config);
+        #[cfg(target_os = "windows")]
+        let required_elevated_sandbox_needs_setup = windows_sandbox_level
+            == WindowsSandboxLevel::Elevated
+            && config
+                .config_layer_stack
+                .requirements()
+                .windows_sandbox_mode
+                .source
+                .is_some()
+            && !crate::windows_sandbox::sandbox_setup_is_complete(config.codex_home.as_path());
+        #[cfg(target_os = "windows")]
+        let should_prompt_windows_sandbox_nux_at_startup = !crate::windows_sandbox::is_mxc_active()
+            && ((trust_decision_was_made
+                && windows_sandbox_level == WindowsSandboxLevel::Disabled)
+                || required_elevated_sandbox_needs_setup);
+        #[cfg(not(target_os = "windows"))]
+        let should_prompt_windows_sandbox_nux_at_startup = false;
+
+        let Cli {
+            prompt,
+            shared,
+            no_alt_screen,
+            ..
+        } = cli;
+        let images = shared.into_inner().images;
+
+        let alt_screen_behavior =
+            determine_alt_screen_behavior(no_alt_screen, local_settings.tui.alternate_screen);
+        tui.set_alt_screen_enabled(
+            /*enabled*/ alt_screen_behavior != AltScreenBehavior::Disabled,
+        );
+        if config.model_provider_id != startup_model_provider {
             startup_account = None;
-            Some(cwd)
+            if matches!(&app_server_target, AppServerTarget::Embedded) {
+                // App-server providers are fixed at startup, so onboarding cannot
+                // reuse a server initialized before it persisted another provider.
+                shutdown_app_server_if_present(app_server.take()).await;
+            }
         }
-        Ok(ResolveCwdOutcome::Exit) => {
-            let _ = tui.clear_for_exit();
-            terminal_restore_guard.restore_silently();
-            session_log::log_session_end();
-            return Ok(AppExitInfo {
-                token_usage: crate::token_usage::TokenUsage::default(),
-                thread_id: None,
-                resume_hint: None,
-                disconnect_info: None,
-                exit_reason: ExitReason::UserRequested,
-            });
+        if app_server.is_none() {
+            let started = startup_draft
+                .run_until(
+                    &mut tui,
+                    start_app_server(
+                        &mut app_server_target,
+                        arg0_paths,
+                        config.clone(),
+                        cli_kv_overrides.clone(),
+                        loader_overrides.clone(),
+                        strict_config,
+                        cloud_config_bundle.clone(),
+                        log_db.clone(),
+                        state_db,
+                        environment_manager.clone(),
+                    ),
+                )
+                .await??;
+            // A picker can replace the server; account reads belong to their original session.
+            startup_account = None;
+            app_server = Some(
+                AppServerSession::new(started, app_server_target.thread_params_mode())
+                    .with_local_codex_home(&config.codex_home)
+                    .with_remote_cwd_override(remote_cwd_override.clone()),
+            );
         }
-        Err(err) => {
-            let _ = tui.clear_for_exit();
-            terminal_restore_guard.restore_silently();
-            session_log::log_session_end();
-            return Err(err);
-        }
-    };
 
-    if (cli.resume_picker || cli.fork_picker)
-        && let Err(err) = startup_draft.show(&mut tui)
-    {
-        shutdown_startup_session(&mut tui, app_server.take(), &mut terminal_restore_guard).await;
-        return Err(err.into());
+        // Persistent app-server resumes may attach to an already-running thread,
+        // where resume config overrides are ignored.
+        let is_persistent_resume = !matches!(&app_server_target, AppServerTarget::Embedded)
+            && matches!(
+                &session_selection,
+                resume_picker::SessionSelection::Resume(_)
+            );
+        let bypass_hook_trust_for_startup_review =
+            config.bypass_hook_trust && !is_persistent_resume;
+        let active_app_server = app_server
+            .as_mut()
+            .expect("app server should be initialized before bootstrap");
+        let hooks_request_handle = active_app_server.request_handle();
+        let hooks_cwd = config.cwd.to_path_buf();
+        let startup_prefetch_started_at = Instant::now();
+        let (startup_bootstrap, startup_hooks_entry) = startup_draft
+            .run_until(&mut tui, async {
+                tokio::join!(
+                    async {
+                        match startup_account {
+                            Some(account) => {
+                                active_app_server
+                                    .bootstrap_with_account(&config, account)
+                                    .await
+                            }
+                            None => active_app_server.bootstrap(&config).await,
+                        }
+                    },
+                    load_startup_hooks_review_entry(hooks_request_handle, hooks_cwd),
+                )
+            })
+            .await?;
+        startup_draft.flush_pending_events(&mut tui).await?;
+        let startup_bootstrap = Some(startup_bootstrap?);
+        let startup_elapsed_before_app = startup_prefetch_started_at.elapsed();
+        let startup_hooks_browser = match maybe_run_startup_hooks_review(
+            active_app_server,
+            &mut tui,
+            &config,
+            bypass_hook_trust_for_startup_review,
+            startup_hooks_entry,
+        )
+        .await?
+        {
+            StartupHooksReviewOutcome::Continue => None,
+            StartupHooksReviewOutcome::OpenHooksBrowser(data) => Some(data),
+        };
+
+        if alt_screen_behavior == AltScreenBehavior::Owned {
+            // Erase any StartupDraft UI drawn inline on the main screen and mark the saved inline
+            // viewport empty before entering owned alternate screen so exiting later leaves the
+            // main screen untouched below the user's pre-existing shell output.
+            let _ = tui.terminal.clear_for_exit();
+            let saved_y = tui.terminal.viewport_area.y;
+            tui.terminal.set_viewport_area(ratatui::layout::Rect::new(
+                /*x*/ 0, saved_y, /*width*/ 0, /*height*/ 0,
+            ));
+            tui.enter_owned_alt_screen()?;
+        }
+
+        Ok(StartupOutcome::Ready(Box::new(StartupReady {
+            alt_screen_behavior,
+            config,
+            current_cwd: current_cwd.to_path_buf(),
+            prompt,
+            images,
+            session_selection,
+            should_show_trust_screen,
+            should_prompt_windows_sandbox_nux_at_startup,
+            startup_elapsed_before_app,
+            startup_bootstrap,
+            startup_hooks_browser,
+        })))
     }
+    .await;
 
-    let picker_cancelled_without_selection = matches!(
-        session_selection,
-        resume_picker::SessionSelection::StartFresh
-    ) && (cli.resume_picker || cli.fork_picker);
-
-    let reloaded_config = match &session_selection {
-        resume_picker::SessionSelection::Resume(_) | resume_picker::SessionSelection::Fork(_) => {
-            startup_draft
-                .run_until(
-                    &mut tui,
-                    load_config_or_exit_with_fallback_cwd(
-                        cli_kv_overrides.clone(),
-                        overrides.clone(),
-                        loader_overrides.clone(),
-                        cloud_config_bundle.clone(),
-                        strict_config,
-                        fallback_cwd,
-                        managed_worktree.as_ref(),
-                    ),
-                )
-                .await
+    let ready = match startup_outcome {
+        Ok(StartupOutcome::Ready(ready)) => *ready,
+        Ok(StartupOutcome::Exit {
+            info,
+            clear_terminal,
+        }) => {
+            shutdown_startup_session(&mut tui, app_server.take(), &mut terminal_restore_guard)
+                .await;
+            if clear_terminal {
+                let _ = tui.terminal.clear();
+            }
+            return Ok(info);
         }
-        resume_picker::SessionSelection::StartFresh if picker_cancelled_without_selection => {
-            startup_draft
-                .run_until(
-                    &mut tui,
-                    load_config_or_exit(
-                        cli_kv_overrides.clone(),
-                        overrides.clone(),
-                        loader_overrides.clone(),
-                        cloud_config_bundle.clone(),
-                        strict_config,
-                    ),
-                )
-                .await
-        }
-        _ => Ok(config),
-    };
-    let mut config = match reloaded_config {
-        Ok(config) => config,
         Err(err) => {
             shutdown_startup_session(&mut tui, app_server.take(), &mut terminal_restore_guard)
                 .await;
-            return Err(err.into());
-        }
-    };
-    startup_draft.apply_config(&config);
-
-    let local_settings = crate::local_settings::LocalSettings::from(&config);
-    // Configure syntax highlighting theme from the final config — onboarding
-    // and resume/fork can both reload config with a different tui_theme, so
-    // this must happen after the last possible reload.
-    if let Some(w) = crate::render::highlight::set_theme_override(
-        local_settings.tui.theme.clone(),
-        find_codex_home().ok().map(AbsolutePathBuf::into_path_buf),
-    ) {
-        config.startup_warnings.push(w);
-    }
-
-    set_default_client_residency_requirement(config.enforce_residency.value());
-    let should_show_trust_screen = should_show_trust_screen(&config);
-    #[cfg(target_os = "windows")]
-    let windows_sandbox_level = crate::windows_sandbox::level_from_config(&config);
-    #[cfg(target_os = "windows")]
-    let required_elevated_sandbox_needs_setup = windows_sandbox_level
-        == WindowsSandboxLevel::Elevated
-        && config
-            .config_layer_stack
-            .requirements()
-            .windows_sandbox_mode
-            .source
-            .is_some()
-        && !crate::windows_sandbox::sandbox_setup_is_complete(config.codex_home.as_path());
-    #[cfg(target_os = "windows")]
-    let should_prompt_windows_sandbox_nux_at_startup = !crate::windows_sandbox::is_mxc_active()
-        && ((trust_decision_was_made && windows_sandbox_level == WindowsSandboxLevel::Disabled)
-            || required_elevated_sandbox_needs_setup);
-    #[cfg(not(target_os = "windows"))]
-    let should_prompt_windows_sandbox_nux_at_startup = false;
-
-    let Cli {
-        prompt,
-        shared,
-        no_alt_screen,
-        ..
-    } = cli;
-    let images = shared.into_inner().images;
-
-    let alt_screen_behavior =
-        determine_alt_screen_behavior(no_alt_screen, local_settings.tui.alternate_screen);
-    tui.set_alt_screen_enabled(
-        /*enabled*/ alt_screen_behavior != AltScreenBehavior::Disabled,
-    );
-    if config.model_provider_id != startup_model_provider {
-        startup_account = None;
-        if matches!(&app_server_target, AppServerTarget::Embedded) {
-            // App-server providers are fixed at startup, so onboarding cannot
-            // reuse a server initialized before it persisted another provider.
-            shutdown_app_server_if_present(app_server.take()).await;
-        }
-    }
-    let mut app_server = match app_server {
-        Some(app_server) => app_server,
-        None => match startup_draft
-            .run_until(
-                &mut tui,
-                start_app_server(
-                    &mut app_server_target,
-                    arg0_paths,
-                    config.clone(),
-                    cli_kv_overrides.clone(),
-                    loader_overrides.clone(),
-                    strict_config,
-                    cloud_config_bundle.clone(),
-                    log_db.clone(),
-                    &mut state_db,
-                    environment_manager.clone(),
-                ),
-            )
-            .await
-        {
-            Ok(Ok(app_server)) => {
-                // A picker can replace the server; account reads belong to their original session.
-                startup_account = None;
-                AppServerSession::new(app_server, app_server_target.thread_params_mode())
-                    .with_local_codex_home(&config.codex_home)
-                    .with_remote_cwd_override(remote_cwd_override.clone())
-            }
-            Ok(Err(err)) => {
-                terminal_restore_guard.restore_silently();
-                session_log::log_session_end();
-                return Err(err);
-            }
-            Err(err) => {
-                terminal_restore_guard.restore_silently();
-                session_log::log_session_end();
-                return Err(err.into());
-            }
-        },
-    };
-
-    // Persistent app-server resumes may attach to an already-running thread,
-    // where resume config overrides are ignored.
-    let is_persistent_resume = !matches!(&app_server_target, AppServerTarget::Embedded)
-        && matches!(
-            &session_selection,
-            resume_picker::SessionSelection::Resume(_)
-        );
-    let bypass_hook_trust_for_startup_review = config.bypass_hook_trust && !is_persistent_resume;
-    let hooks_request_handle = app_server.request_handle();
-    let hooks_cwd = config.cwd.to_path_buf();
-    let startup_prefetch_started_at = Instant::now();
-    let startup_prefetch = startup_draft
-        .run_until(&mut tui, async {
-            tokio::join!(
-                async {
-                    match startup_account {
-                        Some(account) => app_server.bootstrap_with_account(&config, account).await,
-                        None => app_server.bootstrap(&config).await,
-                    }
-                },
-                load_startup_hooks_review_entry(hooks_request_handle, hooks_cwd),
-            )
-        })
-        .await;
-    let (startup_bootstrap, startup_hooks_entry) = match startup_prefetch {
-        Ok(startup_prefetch) => startup_prefetch,
-        Err(err) => {
-            shutdown_startup_session(&mut tui, Some(app_server), &mut terminal_restore_guard).await;
-            return Err(err.into());
-        }
-    };
-    if let Err(err) = startup_draft.flush_pending_events(&mut tui).await {
-        shutdown_startup_session(&mut tui, Some(app_server), &mut terminal_restore_guard).await;
-        return Err(err.into());
-    }
-    let startup_bootstrap = match startup_bootstrap {
-        Ok(startup_bootstrap) => Some(startup_bootstrap),
-        Err(err) => {
-            shutdown_startup_session(&mut tui, Some(app_server), &mut terminal_restore_guard).await;
             return Err(err);
         }
     };
-    let startup_elapsed_before_app = startup_prefetch_started_at.elapsed();
-    let startup_hooks_review = maybe_run_startup_hooks_review(
-        &mut app_server,
-        &mut tui,
-        &config,
-        bypass_hook_trust_for_startup_review,
-        startup_hooks_entry,
-    )
-    .await;
-    let startup_hooks_browser = match startup_hooks_review {
-        Err(err) => {
-            shutdown_startup_session(&mut tui, Some(app_server), &mut terminal_restore_guard).await;
-            return Err(err);
-        }
-        Ok(StartupHooksReviewOutcome::Continue) => None,
-        Ok(StartupHooksReviewOutcome::OpenHooksBrowser(data)) => Some(data),
-    };
-
-    if alt_screen_behavior == AltScreenBehavior::Owned {
-        // Erase any StartupDraft UI drawn inline on the main screen and mark the saved inline
-        // viewport empty before entering owned alternate screen so exiting later leaves the
-        // main screen untouched below the user's pre-existing shell output.
-        let _ = tui.terminal.clear_for_exit();
-        let saved_y = tui.terminal.viewport_area.y;
-        tui.terminal.set_viewport_area(ratatui::layout::Rect::new(
-            /*x*/ 0, saved_y, /*width*/ 0, /*height*/ 0,
-        ));
-        tui.enter_owned_alt_screen()?;
-    }
+    let app_server = app_server.expect("app server should be initialized before App::run");
     let app_result = App::run(
         &mut tui,
-        alt_screen_behavior,
+        ready.alt_screen_behavior,
         app_server,
-        config,
-        current_cwd.to_path_buf(),
+        ready.config,
+        ready.current_cwd,
         cli_kv_overrides.clone(),
         overrides.clone(),
         loader_overrides.clone(),
         cloud_config_bundle,
-        prompt,
-        images,
-        session_selection,
-        should_show_trust_screen, // Proxy to: is it a first run in this directory?
-        should_prompt_windows_sandbox_nux_at_startup,
+        ready.prompt,
+        ready.images,
+        ready.session_selection,
+        ready.should_show_trust_screen, // Proxy to: is it a first run in this directory?
+        ready.should_prompt_windows_sandbox_nux_at_startup,
         app_server_target,
         state_db.clone(),
         environment_manager,
-        startup_elapsed_before_app,
-        startup_bootstrap,
-        startup_hooks_browser,
+        ready.startup_elapsed_before_app,
+        ready.startup_bootstrap,
+        ready.startup_hooks_browser,
         startup_draft,
         managed_worktree,
     )
     .await;
-    if let Some(state_db) = state_db {
-        state_db.close().await;
-    }
 
     // `App::run` already calls `tui.clear_for_exit()` on normal exit; ensure error exits
     // also leave any active alt-screen and erase inline UI before restoring terminal modes.

@@ -148,7 +148,7 @@ pub(super) async fn prepare(
             init_state_db_for_app_server_target(&source, &AppServerTarget::Embedded).await?;
         let mut lookup_config = source.clone();
         lookup_config.analytics_enabled = Some(false);
-        let client = start_embedded_app_server(
+        let client = match start_embedded_app_server(
             arg0_paths.clone(),
             lookup_config,
             cli_overrides.clone(),
@@ -156,10 +156,19 @@ pub(super) async fn prepare(
             strict_config,
             source_bundle.clone(),
             /*log_db*/ None,
-            state,
+            state.clone(),
             Arc::new(environment),
         )
-        .await?;
+        .await
+        {
+            Ok(client) => client,
+            Err(err) => {
+                if let Some(state) = state {
+                    state.close().await;
+                }
+                return Err(err);
+            }
+        };
         let mut lookup = AppServerSession::new(
             AppServerClient::InProcess(client),
             crate::app_server_session::ThreadParamsMode::Embedded,
@@ -179,6 +188,9 @@ pub(super) async fn prepare(
         }
         .await;
         let shutdown = lookup.shutdown().await;
+        if let Some(state) = state {
+            state.close().await;
+        }
         let thread = resolved?;
         shutdown?;
         cli.fork_session_id = Some(thread.id);

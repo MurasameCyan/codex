@@ -12,7 +12,6 @@ pub(super) async fn fork_source(
     cloud_config_bundle: CloudConfigBundleLoader,
     strict_config: bool,
 ) -> anyhow::Result<std::path::PathBuf> {
-    let state_db = codex_core::init_state_db(config).await;
     let environment_manager = EnvironmentManager::from_codex_home(
         config.codex_home.clone(),
         Some(ExecServerRuntimePaths::from_optional_paths(
@@ -22,7 +21,8 @@ pub(super) async fn fork_source(
         config.http_client_factory(),
     )
     .await?;
-    let client = InProcessAppServerClient::start(InProcessClientStartArgs {
+    let state_db = codex_core::init_state_db(config).await;
+    let client = match InProcessAppServerClient::start(InProcessClientStartArgs {
         arg0_paths: arg0_paths.clone(),
         config: std::sync::Arc::new(config.clone()),
         cli_overrides: cli_overrides.to_vec(),
@@ -45,7 +45,16 @@ pub(super) async fn fork_source(
         opt_out_notification_methods: Vec::new(),
         channel_capacity: DEFAULT_IN_PROCESS_CHANNEL_CAPACITY,
     })
-    .await?;
+    .await
+    {
+        Ok(client) => client,
+        Err(err) => {
+            if let Some(state_db) = state_db {
+                state_db.close().await;
+            }
+            return Err(err.into());
+        }
+    };
     let result = async {
         let lookup = crate::cli::ResumeArgs {
             session_id: Some(args.session_id.clone()),
@@ -75,6 +84,9 @@ pub(super) async fn fork_source(
     }
     .await;
     let shutdown = client.shutdown().await;
+    if let Some(state_db) = state_db {
+        state_db.close().await;
+    }
     let source_cwd = result?;
     shutdown?;
     Ok(source_cwd)

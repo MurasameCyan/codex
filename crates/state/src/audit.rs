@@ -23,15 +23,16 @@ pub async fn read_thread_state_audit_rows(
     let pool = sqlite
         .open_read_only_pool(&sqlite.state_db_path(), /*busy_timeout*/ None)
         .await?;
-    let rows = sqlx::query(
+    let rows_result = sqlx::query(
         r#"
 SELECT id, rollout_path, archived, source, model_provider
 FROM threads
         "#,
     )
     .fetch_all(&pool)
-    .await?;
+    .await;
     pool.close().await;
+    let rows = rows_result?;
 
     rows.into_iter()
         .map(|row| {

@@ -96,7 +96,6 @@ pub async fn run_main(
     })?;
     codex_core::otel_init::record_process_start(otel.as_ref(), OTEL_SERVICE_NAME);
     codex_core::otel_init::install_sqlite_telemetry(otel.as_ref(), OTEL_SERVICE_NAME);
-    let state_db = codex_core::init_state_db(&config).await;
     let environment_manager = Arc::new(
         EnvironmentManager::from_codex_home(
             config.codex_home.clone(),
@@ -109,6 +108,9 @@ pub async fn run_main(
         .await
         .map_err(std::io::Error::other)?,
     );
+    let installation_id = resolve_installation_id(&config.codex_home).await?;
+    let state_db = codex_core::init_state_db(&config).await;
+    let shutdown_state_db = state_db.clone();
 
     let fmt_layer = tracing_subscriber::fmt::layer()
         .with_writer(std::io::stderr)
@@ -125,7 +127,26 @@ pub async fn run_main(
     // Set up channels.
     let (incoming_tx, mut incoming_rx) = mpsc::channel::<IncomingMessage>(CHANNEL_CAPACITY);
     let (outgoing_tx, mut outgoing_rx) = mpsc::unbounded_channel::<OutgoingMessage>();
-    let installation_id = resolve_installation_id(&config.codex_home).await?;
+
+    let outgoing_message_sender = OutgoingMessageSender::new(outgoing_tx);
+    let mut processor = match MessageProcessor::new(
+        outgoing_message_sender,
+        arg0_paths,
+        Arc::new(config),
+        environment_manager,
+        state_db,
+        installation_id,
+    )
+    .await
+    {
+        Ok(processor) => processor,
+        Err(err) => {
+            if let Some(state_db) = shutdown_state_db {
+                state_db.close().await;
+            }
+            return Err(err);
+        }
+    };
 
     // Task: read from stdin, push to `incoming_tx`.
     let stdin_reader_handle = tokio::spawn({
@@ -151,29 +172,18 @@ pub async fn run_main(
     });
 
     // Task: process incoming messages.
-    let processor_handle = tokio::spawn({
-        let outgoing_message_sender = OutgoingMessageSender::new(outgoing_tx);
-        let mut processor = MessageProcessor::new(
-            outgoing_message_sender,
-            arg0_paths,
-            Arc::new(config),
-            environment_manager,
-            state_db,
-            installation_id,
-        )
-        .await?;
-        async move {
-            while let Some(msg) = incoming_rx.recv().await {
-                match msg {
-                    JsonRpcMessage::Request(r) => processor.process_request(r).await,
-                    JsonRpcMessage::Response(r) => processor.process_response(r).await,
-                    JsonRpcMessage::Notification(n) => processor.process_notification(n).await,
-                    JsonRpcMessage::Error(e) => processor.process_error(e),
-                }
+    let processor_handle = tokio::spawn(async move {
+        while let Some(msg) = incoming_rx.recv().await {
+            match msg {
+                JsonRpcMessage::Request(r) => processor.process_request(r).await,
+                JsonRpcMessage::Response(r) => processor.process_response(r).await,
+                JsonRpcMessage::Notification(n) => processor.process_notification(n).await,
+                JsonRpcMessage::Error(e) => processor.process_error(e),
             }
-
-            info!("processor task exited (channel closed)");
         }
+
+        processor.shutdown().await;
+        info!("processor task exited (channel closed)");
     });
 
     // Task: write outgoing messages to stdout.
@@ -203,6 +213,9 @@ pub async fn run_main(
     // hitting EOF which, once it drops `incoming_tx`, propagates shutdown to
     // the processor and then to the stdout task.
     let _ = tokio::join!(stdin_reader_handle, processor_handle, stdout_writer_handle);
+    if let Some(state_db) = shutdown_state_db {
+        state_db.close().await;
+    }
 
     Ok(())
 }

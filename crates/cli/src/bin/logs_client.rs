@@ -111,21 +111,30 @@ async fn main() -> anyhow::Result<()> {
     let filter = build_filter(&args)?;
     let runtime = StateRuntime::init(sqlite, "logs-client".to_string()).await?;
 
-    let mut last_id =
-        print_backfill(runtime.as_ref(), &filter, args.backfill, args.compact).await?;
-    if last_id == 0 {
-        last_id = fetch_max_id(runtime.as_ref(), &filter).await?;
-    }
-
-    let poll_interval = Duration::from_millis(args.poll_ms);
-    loop {
-        let rows = fetch_new_rows(runtime.as_ref(), &filter, last_id).await?;
-        for row in rows {
-            last_id = last_id.max(row.id);
-            println!("{}", format_row(&row, args.compact));
+    let result = async {
+        let mut last_id =
+            print_backfill(runtime.as_ref(), &filter, args.backfill, args.compact).await?;
+        if last_id == 0 {
+            last_id = fetch_max_id(runtime.as_ref(), &filter).await?;
         }
-        tokio::time::sleep(poll_interval).await;
+
+        let poll_interval = Duration::from_millis(args.poll_ms);
+        loop {
+            let rows = fetch_new_rows(runtime.as_ref(), &filter, last_id).await?;
+            for row in rows {
+                last_id = last_id.max(row.id);
+                println!("{}", format_row(&row, args.compact));
+            }
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => break,
+                _ = tokio::time::sleep(poll_interval) => {}
+            }
+        }
+        Ok::<(), anyhow::Error>(())
     }
+    .await;
+    runtime.close().await;
+    result
 }
 
 async fn resolve_sqlite_config(args: &Args) -> anyhow::Result<SqliteConfig> {

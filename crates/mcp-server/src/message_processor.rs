@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use codex_arg0::Arg0DispatchPaths;
 use codex_core::StateDbHandle;
@@ -112,6 +113,20 @@ impl MessageProcessor {
             thread_manager,
             active_turns,
         })
+    }
+
+    pub(crate) async fn shutdown(&self) {
+        let report = self
+            .thread_manager
+            .shutdown_all_threads_bounded(Duration::from_secs(10))
+            .await;
+        for thread_id in report.submit_failed {
+            tracing::warn!("failed to submit Shutdown to thread {thread_id}");
+        }
+        for thread_id in report.timed_out {
+            tracing::warn!("timed out waiting for thread {thread_id} to shut down");
+        }
+        self.thread_manager.close_thread_store().await;
     }
 
     pub(crate) async fn process_request(&mut self, request: JsonRpcRequest<ClientRequest>) {
