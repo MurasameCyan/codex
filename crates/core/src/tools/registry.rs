@@ -9,8 +9,6 @@ use crate::hook_runtime::PreToolUseHookResult;
 use crate::hook_runtime::record_additional_contexts;
 use crate::hook_runtime::run_post_tool_use_hooks;
 use crate::hook_runtime::run_pre_tool_use_hooks;
-use crate::memory_usage::emit_metric_for_tool_read;
-use crate::memory_usage::shell_script_for_invocation;
 use crate::session::session::Session;
 use crate::session::turn_context::TurnContext;
 use crate::tools::context::FunctionToolOutput;
@@ -19,6 +17,7 @@ use crate::tools::context::ToolOutput;
 use crate::tools::context::ToolPayload;
 use crate::tools::control_tool_analytics::ControlToolCallGuard;
 use crate::tools::flat_tool_name;
+use crate::tools::handlers::unified_exec::ExecCommandArgs;
 use crate::tools::hook_names::HookToolName;
 use crate::tools::lifecycle::notify_tool_finish;
 use crate::tools::lifecycle::notify_tool_start;
@@ -33,7 +32,6 @@ use codex_protocol::models::FunctionCallOutputPayload;
 use codex_protocol::models::ResponseInputItem;
 use codex_protocol::parse_command::ParsedCommand;
 use codex_protocol::protocol::EventMsg;
-use codex_rollout::state_db;
 use codex_shell_command::parse_command::parse_shell_script;
 use codex_tools::ToolName;
 use codex_tools::ToolSpec;
@@ -645,7 +643,6 @@ impl ToolRegistry {
                 ControlToolCallStatus::Failed
             });
         }
-        emit_metric_for_tool_read(&invocation, success);
         let post_tool_use_payload = if success {
             result
                 .as_ref()
@@ -751,16 +748,6 @@ async fn handle_any_tool(
     let call_id = invocation.call_id.clone();
     let payload = invocation.payload.clone();
     let output = tool.handle(invocation.clone()).await?;
-    if output.contains_external_context()
-        && invocation.turn.config.memories.disable_on_external_context
-    {
-        state_db::mark_thread_memory_mode_polluted(
-            invocation.session.services.state_db.as_deref(),
-            invocation.session.thread_id,
-            "tool_output",
-        )
-        .await;
-    }
     let post_tool_use_payload =
         CoreToolRuntime::post_tool_use_payload(tool, &invocation, output.as_ref());
     Ok(AnyToolResult {
@@ -769,6 +756,18 @@ async fn handle_any_tool(
         result: output,
         post_tool_use_payload,
     })
+}
+
+fn shell_script_for_invocation(invocation: &ToolInvocation) -> Option<String> {
+    let ToolPayload::Function { arguments } = &invocation.payload else {
+        return None;
+    };
+    if !invocation.tool_name.is_default_namespace() || invocation.tool_name.name != "exec_command" {
+        return None;
+    }
+    serde_json::from_str::<ExecCommandArgs>(arguments)
+        .ok()
+        .map(|params| params.cmd)
 }
 
 fn function_hook_tool_name(invocation: &ToolInvocation) -> HookToolName {

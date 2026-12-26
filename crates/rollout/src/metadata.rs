@@ -15,7 +15,6 @@ use codex_protocol::protocol::SandboxPolicy;
 use codex_protocol::protocol::SessionMeta;
 use codex_protocol::protocol::SessionMetaLine;
 use codex_protocol::protocol::SessionSource;
-use codex_protocol::protocol::ThreadHistoryMode;
 use codex_state::BackfillState;
 use codex_state::BackfillStats;
 use codex_state::BackfillStatus;
@@ -155,17 +154,6 @@ pub async fn extract_metadata_from_rollout(
     }
     Ok(ExtractionOutcome {
         metadata,
-        memory_mode: items.iter().rev().find_map(|item| match item {
-            RolloutItem::SessionMeta(meta_line) => meta_line.meta.memory_mode.clone(),
-            RolloutItem::ResponseItem(_)
-            | RolloutItem::Compacted(_)
-            | RolloutItem::TurnContext(_)
-            | RolloutItem::WorldState(_)
-            | RolloutItem::TokenUsageRecord(_)
-            | RolloutItem::RetainedContext(_)
-            | RolloutItem::SecurityRiskScore(_)
-            | RolloutItem::EventMsg(_) => None,
-        }),
         parse_errors,
     })
 }
@@ -298,12 +286,7 @@ pub(crate) async fn backfill_sessions_with_lease(
                     }
                     let mut metadata = outcome.metadata;
                     metadata.cwd = normalize_cwd_for_state_db(&metadata.cwd);
-                    let memory_mode = outcome.memory_mode.unwrap_or_else(|| "enabled".to_string());
                     let existing_metadata = runtime.get_thread(metadata.id).await.ok().flatten();
-                    // Paginated metadata updates are SQLite-only. Use the rollout mode to seed a
-                    // missing row, then keep the value from SQLite.
-                    let restore_memory_mode_from_rollout = existing_metadata.is_none()
-                        || matches!(metadata.history_mode, ThreadHistoryMode::Legacy);
                     if let Some(existing_metadata) = existing_metadata.as_ref() {
                         metadata.prefer_existing_git_info(existing_metadata);
                         metadata.prefer_existing_explicit_title(existing_metadata);
@@ -318,18 +301,6 @@ pub(crate) async fn backfill_sessions_with_lease(
                         stats.failed = stats.failed.saturating_add(1);
                         warn!("failed to upsert rollout {}: {err}", rollout.path.display());
                     } else {
-                        if restore_memory_mode_from_rollout
-                            && let Err(err) = runtime
-                                .set_thread_memory_mode(metadata.id, memory_mode.as_str())
-                                .await
-                        {
-                            stats.failed = stats.failed.saturating_add(1);
-                            warn!(
-                                "failed to restore memory mode for {}: {err}",
-                                rollout.path.display()
-                            );
-                            continue;
-                        }
                         stats.upserted = stats.upserted.saturating_add(1);
                     }
                 }

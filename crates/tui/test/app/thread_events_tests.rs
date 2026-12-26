@@ -314,7 +314,7 @@ fn refresh_retains_live_questions_without_replaying_their_text() {
             "threadId": "thread", "turnId": "turn", "completedAtMs": 0,
             "item": {
                 "type": "agentMessage", "id": "question", "text": "already in the snapshot",
-                "phase": null, "memoryCitation": null, "delivery": null,
+                "phase": null, "delivery": null,
                 "questions": [{"title": "Which way?", "options": null}]
             }
         }

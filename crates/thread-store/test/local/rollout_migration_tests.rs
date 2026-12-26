@@ -159,7 +159,6 @@ fn agent_message(text: &str) -> RolloutItem {
     RolloutItem::EventMsg(EventMsg::AgentMessage(AgentMessageEvent {
         message: text.to_string(),
         phase: None,
-        memory_citation: None,
         delivery: None,
         questions: None,
     }))
@@ -289,7 +288,6 @@ async fn indexed_store(home: &Path) -> LocalThreadStore {
         sqlite: config.sqlite.clone(),
         cwd: home.to_path_buf(),
         model_provider_id: config.default_model_provider_id.clone(),
-        generate_memories: false,
     };
     let state_db = codex_rollout::state_db::try_init(&rollout_config)
         .await

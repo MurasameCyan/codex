@@ -1406,7 +1406,6 @@ async fn resume_response_restores_turns_from_thread_items() {
                         id: "assistant-1".to_string(),
                         text: "assistant reply".to_string(),
                         phase: None,
-                        memory_citation: None,
                         delivery: None,
                         questions: None,
                     },

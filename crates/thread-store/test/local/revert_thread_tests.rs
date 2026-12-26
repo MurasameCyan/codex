@@ -3,7 +3,6 @@ use codex_protocol::models::BaseInstructions;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::ThreadHistoryMode;
-use codex_protocol::protocol::ThreadMemoryMode;
 use codex_protocol::protocol::TurnCompleteEvent;
 use codex_protocol::protocol::TurnStartedEvent;
 use codex_rollout::RolloutItem;
@@ -63,7 +62,6 @@ async fn revert_keeps_thread_id_and_rollout_path_across_repeated_reverts() {
         /*builder*/ None,
         &[],
         /*archived_only*/ Some(false),
-        /*new_thread_memory_mode*/ None,
     )
     .await;
     compress_rollout(original_path.as_path());
@@ -91,7 +89,6 @@ async fn revert_keeps_thread_id_and_rollout_path_across_repeated_reverts() {
         .expect("read reverted metadata")
         .meta;
     assert_eq!(reverted_meta.id, thread_id);
-    assert_eq!(reverted_meta.memory_mode, None);
     assert_eq!(turn_ids(&store, thread_id).await, vec!["turn-1"]);
     let projection = super::super::thread_history::projection_state(&store, thread_id)
         .await
@@ -177,7 +174,6 @@ async fn create_paginated_thread(store: &LocalThreadStore, thread_id: ThreadId) 
             metadata: ThreadPersistenceMetadata {
                 cwd: Some(std::env::current_dir().expect("cwd")),
                 model_provider: "test-provider".to_string(),
-                memory_mode: ThreadMemoryMode::Enabled,
             },
         })
         .await

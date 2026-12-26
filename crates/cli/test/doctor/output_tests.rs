@@ -324,7 +324,7 @@ fn render_human_report_includes_threads_row_in_environment() {
 }
 
 #[test]
-fn render_human_report_includes_memories_db_in_state_health_summary() {
+fn render_human_report_includes_databases_in_state_health_summary() {
     let report = DoctorReport {
         schema_version: 1,
         generated_at: "0s since unix epoch".to_string(),
@@ -342,16 +342,14 @@ fn render_human_report_includes_memories_db_in_state_health_summary() {
             .detail("log DB: /tmp/logs.sqlite")
             .detail("log DB integrity: ok")
             .detail("goals DB: /tmp/goals.sqlite")
-            .detail("goals DB integrity: ok")
-            .detail("memories DB: /tmp/memories.sqlite")
-            .detail("memories DB integrity: ok"),
+            .detail("goals DB integrity: ok"),
         ],
     };
 
     let rendered = render_human_report(&report, detailed_no_color_unicode_options());
 
     assert!(rendered.contains("✓ state        databases healthy"));
-    assert!(rendered.contains("memories DB              /tmp/memories.sqlite · integrity ok"));
+    assert!(rendered.contains("goals DB                 /tmp/goals.sqlite · integrity ok"));
 }
 
 #[test]

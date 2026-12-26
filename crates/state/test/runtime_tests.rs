@@ -233,8 +233,6 @@ async fn init_records_successful_sqlite_init_phases_to_explicit_telemetry() {
         "migrate_logs",
         "open_goals",
         "migrate_goals",
-        "open_memories",
-        "migrate_memories",
         "open_queue",
         "migrate_queue",
         "ensure_backfill_state",

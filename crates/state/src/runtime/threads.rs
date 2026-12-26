@@ -91,13 +91,6 @@ WHERE id = ?
         .await?;
         Ok(result.rows_affected() > 0)
     }
-    pub async fn get_thread_memory_mode(&self, id: ThreadId) -> anyhow::Result<Option<String>> {
-        let row = sqlx::query("SELECT memory_mode FROM threads WHERE id = ?")
-            .bind(id.to_string())
-            .fetch_optional(self.pool.as_ref())
-            .await?;
-        Ok(row.and_then(|row| row.try_get("memory_mode").ok()))
-    }
 
     pub async fn set_thread_preview_if_empty(
         &self,
@@ -541,8 +534,7 @@ ON CONFLICT(child_thread_id) DO NOTHING
 
     /// Insert or replace thread metadata directly.
     pub async fn upsert_thread(&self, metadata: &crate::ThreadMetadata) -> anyhow::Result<()> {
-        self.upsert_thread_with_creation_memory_mode(metadata, /*creation_memory_mode*/ None)
-            .await
+        self.upsert_thread_inner(metadata).await
     }
 
     pub async fn insert_thread_if_absent(
@@ -660,19 +652,6 @@ ON CONFLICT(id) DO NOTHING
     ) -> anyhow::Result<bool> {
         let result = sqlx::query("UPDATE threads SET daybreak_enabled = ? WHERE id = ?")
             .bind(daybreak_enabled)
-            .bind(thread_id.to_string())
-            .execute(self.pool.as_ref())
-            .await?;
-        Ok(result.rows_affected() > 0)
-    }
-
-    pub async fn set_thread_memory_mode(
-        &self,
-        thread_id: ThreadId,
-        memory_mode: &str,
-    ) -> anyhow::Result<bool> {
-        let result = sqlx::query("UPDATE threads SET memory_mode = ? WHERE id = ?")
-            .bind(memory_mode)
             .bind(thread_id.to_string())
             .execute(self.pool.as_ref())
             .await?;
@@ -836,11 +815,7 @@ WHERE id = ?
         Ok(result.rows_affected() > 0)
     }
 
-    async fn upsert_thread_with_creation_memory_mode(
-        &self,
-        metadata: &crate::ThreadMetadata,
-        creation_memory_mode: Option<&str>,
-    ) -> anyhow::Result<()> {
+    async fn upsert_thread_inner(&self, metadata: &crate::ThreadMetadata) -> anyhow::Result<()> {
         let updated_at = self.allocate_thread_updated_at(metadata.updated_at)?;
         let insert_recency_at = self.allocate_thread_recency_at(metadata.recency_at)?;
         let preview = metadata_preview(metadata);
@@ -972,7 +947,7 @@ ON CONFLICT(id) DO UPDATE SET
         .bind(metadata.git_sha.as_deref())
         .bind(metadata.git_branch.as_deref())
         .bind(metadata.git_origin_url.as_deref())
-        .bind(creation_memory_mode.unwrap_or("enabled"))
+        .bind("disabled")
         .bind(metadata.project_id.as_deref())
         .bind(metadata.daybreak_enabled)
         .execute(self.pool.as_ref())
@@ -987,7 +962,6 @@ ON CONFLICT(id) DO UPDATE SET
         &self,
         builder: &ThreadMetadataBuilder,
         items: &[RolloutItem],
-        new_thread_memory_mode: Option<&str>,
         updated_at_override: Option<DateTime<Utc>>,
     ) -> anyhow::Result<()> {
         if items.is_empty() {
@@ -1011,20 +985,7 @@ ON CONFLICT(id) DO UPDATE SET
         if let Some(updated_at) = updated_at {
             metadata.updated_at = updated_at;
         }
-        let upsert_result = if existing_metadata.is_none() {
-            self.upsert_thread_with_creation_memory_mode(&metadata, new_thread_memory_mode)
-                .await
-        } else {
-            self.upsert_thread(&metadata).await
-        };
-        upsert_result?;
-        if let Some(memory_mode) = extract_memory_mode(items)
-            && let Err(err) = self
-                .set_thread_memory_mode(builder.id, memory_mode.as_str())
-                .await
-        {
-            return Err(err);
-        }
+        self.upsert_thread(&metadata).await?;
         Ok(())
     }
 
@@ -1099,7 +1060,6 @@ ON CONFLICT(id) DO UPDATE SET
                 .execute(self.logs_pool.as_ref())
                 .await?;
             self.thread_queue.delete_thread_queue(*thread_id).await?;
-            self.memories.delete_thread_memory(*thread_id).await?;
             self.thread_goals.delete_thread_goal(*thread_id).await?;
         }
 
@@ -1262,20 +1222,6 @@ SELECT
     threads.git_origin_url
 "#,
     );
-}
-
-pub(super) fn extract_memory_mode(items: &[RolloutItem]) -> Option<String> {
-    items.iter().rev().find_map(|item| match item {
-        RolloutItem::SessionMeta(meta_line) => meta_line.meta.memory_mode.clone(),
-        RolloutItem::ResponseItem(_)
-        | RolloutItem::Compacted(_)
-        | RolloutItem::TurnContext(_)
-        | RolloutItem::WorldState(_)
-        | RolloutItem::RetainedContext(_)
-        | RolloutItem::SecurityRiskScore(_)
-        | RolloutItem::TokenUsageRecord(_)
-        | RolloutItem::EventMsg(_) => None,
-    })
 }
 
 fn thread_spawn_parent_thread_id_from_source_str(source: &str) -> Option<ThreadId> {

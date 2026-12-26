@@ -8,7 +8,6 @@ pub trait RolloutConfigView {
     fn sqlite_config(&self) -> &SqliteConfig;
     fn cwd(&self) -> &Path;
     fn model_provider_id(&self) -> &str;
-    fn generate_memories(&self) -> bool;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -17,7 +16,6 @@ pub struct RolloutConfig {
     pub sqlite: SqliteConfig,
     pub cwd: PathBuf,
     pub model_provider_id: String,
-    pub generate_memories: bool,
 }
 
 pub type Config = RolloutConfig;
@@ -29,7 +27,6 @@ impl RolloutConfig {
             sqlite: view.sqlite_config().clone(),
             cwd: view.cwd().to_path_buf(),
             model_provider_id: view.model_provider_id().to_string(),
-            generate_memories: view.generate_memories(),
         }
     }
 }
@@ -50,10 +47,6 @@ impl RolloutConfigView for RolloutConfig {
     fn model_provider_id(&self) -> &str {
         self.model_provider_id.as_str()
     }
-
-    fn generate_memories(&self) -> bool {
-        self.generate_memories
-    }
 }
 
 impl<T: RolloutConfigView + ?Sized> RolloutConfigView for &T {
@@ -72,10 +65,6 @@ impl<T: RolloutConfigView + ?Sized> RolloutConfigView for &T {
     fn model_provider_id(&self) -> &str {
         (*self).model_provider_id()
     }
-
-    fn generate_memories(&self) -> bool {
-        (*self).generate_memories()
-    }
 }
 
 impl<T: RolloutConfigView + ?Sized> RolloutConfigView for Arc<T> {
@@ -93,9 +82,5 @@ impl<T: RolloutConfigView + ?Sized> RolloutConfigView for Arc<T> {
 
     fn model_provider_id(&self) -> &str {
         self.as_ref().model_provider_id()
-    }
-
-    fn generate_memories(&self) -> bool {
-        self.as_ref().generate_memories()
     }
 }

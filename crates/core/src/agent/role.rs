@@ -446,7 +446,6 @@ async fn apply_user_role_file(
                     | Feature::Apps
                     | Feature::Personality
                     | Feature::Plugins
-                    | Feature::MemoryTool
                     | Feature::RequestPermissionsTool),
                 ) = feature_for_key(&key)
             {

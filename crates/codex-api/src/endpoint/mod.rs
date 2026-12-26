@@ -1,7 +1,6 @@
 pub(crate) mod anthropic;
 pub(crate) mod compact;
 pub(crate) mod images;
-pub(crate) mod memories;
 pub(crate) mod models;
 pub(crate) mod responses;
 pub(crate) mod responses_websocket;
@@ -12,7 +11,6 @@ pub use anthropic::ANTHROPIC_MESSAGES_PATH;
 pub use anthropic::AnthropicMessagesClient;
 pub use compact::CompactClient;
 pub use images::ImagesClient;
-pub use memories::MemoriesClient;
 pub use models::ModelsClient;
 pub use responses::ResponsesClient;
 pub use responses::ResponsesEndpoint;

@@ -477,7 +477,6 @@ impl ThreadHistoryBuilder {
             id,
             text: payload.message.clone(),
             phase: payload.phase.clone(),
-            memory_citation: payload.memory_citation.clone().map(Into::into),
             delivery: payload.delivery,
             questions: payload.questions.clone(),
         });

@@ -15,44 +15,6 @@ use pretty_assertions::assert_eq;
 use std::path::PathBuf;
 
 const CUSTOM_THREAD_SECTION_ID: &str = "01984de2-8f74-7c91-a3b2-5c5e937cf317";
-#[tokio::test]
-async fn upsert_thread_keeps_creation_memory_mode_for_existing_rows() {
-    let codex_home = unique_temp_dir();
-    let runtime = StateRuntime::init(
-        crate::SqliteConfig::new_for_testing(codex_home.as_path().abs()),
-        "test-provider".to_string(),
-    )
-    .await
-    .expect("state db should initialize");
-    let thread_id =
-        ThreadId::from_string("00000000-0000-0000-0000-000000000123").expect("valid thread id");
-    let mut metadata = test_thread_metadata(&codex_home, thread_id, codex_home.clone());
-
-    runtime
-        .upsert_thread_with_creation_memory_mode(&metadata, Some("disabled"))
-        .await
-        .expect("initial insert should succeed");
-
-    let memory_mode: String = sqlx::query_scalar("SELECT memory_mode FROM threads WHERE id = ?")
-        .bind(thread_id.to_string())
-        .fetch_one(runtime.pool.as_ref())
-        .await
-        .expect("memory mode should be readable");
-    assert_eq!(memory_mode, "disabled");
-
-    metadata.title = "updated title".to_string();
-    runtime
-        .upsert_thread(&metadata)
-        .await
-        .expect("upsert should succeed");
-
-    let memory_mode: String = sqlx::query_scalar("SELECT memory_mode FROM threads WHERE id = ?")
-        .bind(thread_id.to_string())
-        .fetch_one(runtime.pool.as_ref())
-        .await
-        .expect("memory mode should remain readable");
-    assert_eq!(memory_mode, "disabled");
-}
 
 #[tokio::test]
 async fn thread_metadata_history_mode_does_not_downgrade() {
@@ -991,73 +953,6 @@ async fn list_threads_by_relation_filters_spawn_graph_with_keyset_pagination() {
 }
 
 #[tokio::test]
-async fn apply_rollout_items_restores_memory_mode_from_session_meta() {
-    let codex_home = unique_temp_dir();
-    let runtime = StateRuntime::init(
-        crate::SqliteConfig::new_for_testing(codex_home.as_path().abs()),
-        "test-provider".to_string(),
-    )
-    .await
-    .expect("state db should initialize");
-    let thread_id =
-        ThreadId::from_string("00000000-0000-0000-0000-000000000456").expect("valid thread id");
-    let metadata = test_thread_metadata(&codex_home, thread_id, codex_home.clone());
-
-    runtime
-        .upsert_thread(&metadata)
-        .await
-        .expect("initial upsert should succeed");
-
-    let builder = ThreadMetadataBuilder::new(
-        thread_id,
-        metadata.rollout_path.clone(),
-        metadata.created_at,
-        SessionSource::Cli,
-    );
-    let items = vec![RolloutItem::SessionMeta(SessionMetaLine {
-        meta: SessionMeta {
-            session_id: thread_id.into(),
-            id: thread_id,
-            forked_from_id: None,
-            forked_from_ordinal_exclusive: None,
-            parent_thread_id: None,
-            timestamp: metadata.created_at.to_rfc3339(),
-            cwd: PathBuf::new(),
-            originator: String::new(),
-            cli_version: String::new(),
-            source: SessionSource::Cli,
-            thread_source: None,
-            agent_nickname: None,
-            agent_role: None,
-            model_provider: None,
-            base_instructions: None,
-            dynamic_tools: None,
-            selected_capability_roots: Vec::new(),
-            memory_mode: Some("polluted".to_string()),
-            history_mode: Default::default(),
-            history_base: None,
-            subagent_history_start_ordinal: None,
-            context_window: None,
-        },
-        git: None,
-    })];
-
-    runtime
-        .apply_rollout_items(
-            &builder, &items, /*new_thread_memory_mode*/ None,
-            /*updated_at_override*/ None,
-        )
-        .await
-        .expect("apply_rollout_items should succeed");
-
-    let memory_mode = runtime
-        .get_thread_memory_mode(thread_id)
-        .await
-        .expect("memory mode should load");
-    assert_eq!(memory_mode.as_deref(), Some("polluted"));
-}
-
-#[tokio::test]
 async fn apply_rollout_items_preserves_existing_git_branch_and_fills_missing_git_fields() {
     let codex_home = unique_temp_dir();
     let runtime = StateRuntime::init(
@@ -1102,7 +997,6 @@ async fn apply_rollout_items_preserves_existing_git_branch_and_fills_missing_git
             base_instructions: None,
             dynamic_tools: None,
             selected_capability_roots: Vec::new(),
-            memory_mode: None,
             history_mode: Default::default(),
             history_base: None,
             subagent_history_start_ordinal: None,
@@ -1119,10 +1013,7 @@ async fn apply_rollout_items_preserves_existing_git_branch_and_fills_missing_git
     })];
 
     runtime
-        .apply_rollout_items(
-            &builder, &items, /*new_thread_memory_mode*/ None,
-            /*updated_at_override*/ None,
-        )
+        .apply_rollout_items(&builder, &items, /*updated_at_override*/ None)
         .await
         .expect("apply_rollout_items should succeed");
 
@@ -1831,12 +1722,7 @@ async fn apply_rollout_items_uses_override_updated_at_when_provided() {
     let override_updated_at = DateTime::<Utc>::from_timestamp(1_700_001_234, 0).expect("timestamp");
 
     runtime
-        .apply_rollout_items(
-            &builder,
-            &items,
-            /*new_thread_memory_mode*/ None,
-            Some(override_updated_at),
-        )
+        .apply_rollout_items(&builder, &items, Some(override_updated_at))
         .await
         .expect("apply_rollout_items should succeed");
 

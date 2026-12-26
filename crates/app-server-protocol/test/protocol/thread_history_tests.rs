@@ -103,7 +103,6 @@ fn builds_multiple_turns_with_reasoning_items() {
         EventMsg::AgentMessage(AgentMessageEvent {
             message: "Hi there".into(),
             phase: None,
-            memory_citation: None,
             delivery: None,
             questions: None,
         }),
@@ -124,7 +123,6 @@ fn builds_multiple_turns_with_reasoning_items() {
         EventMsg::AgentMessage(AgentMessageEvent {
             message: "Reply two".into(),
             phase: None,
-            memory_citation: None,
             delivery: None,
             questions: None,
         }),
@@ -164,7 +162,6 @@ fn builds_multiple_turns_with_reasoning_items() {
             id: "item-2".into(),
             text: "Hi there".into(),
             phase: None,
-            memory_citation: None,
             delivery: None,
             questions: None,
         }
@@ -199,7 +196,6 @@ fn builds_multiple_turns_with_reasoning_items() {
             id: "item-5".into(),
             text: "Reply two".into(),
             phase: None,
-            memory_citation: None,
             delivery: None,
             questions: None,
         }
@@ -852,7 +848,6 @@ fn preserves_agent_message_phase_delivery_and_questions_in_history() {
     let events = vec![EventMsg::AgentMessage(AgentMessageEvent {
         message: "Final reply".into(),
         phase: Some(CoreMessagePhase::FinalAnswer),
-        memory_citation: None,
         delivery: Some(AgentMessageDelivery::Async),
         questions: Some(questions.clone()),
     })];
@@ -869,7 +864,6 @@ fn preserves_agent_message_phase_delivery_and_questions_in_history() {
             id: "item-1".into(),
             text: "Final reply".into(),
             phase: Some(CoreMessagePhase::FinalAnswer),
-            memory_citation: None,
             delivery: Some(AgentMessageDelivery::Async),
             questions: Some(questions),
         }
@@ -980,7 +974,6 @@ fn splits_reasoning_when_interleaved() {
         EventMsg::AgentMessage(AgentMessageEvent {
             message: "interlude".into(),
             phase: None,
-            memory_citation: None,
             delivery: None,
             questions: None,
         }),
@@ -1030,7 +1023,6 @@ fn marks_turn_as_interrupted_when_aborted() {
         EventMsg::AgentMessage(AgentMessageEvent {
             message: "Working...".into(),
             phase: None,
-            memory_citation: None,
             delivery: None,
             questions: None,
         }),
@@ -1052,7 +1044,6 @@ fn marks_turn_as_interrupted_when_aborted() {
         EventMsg::AgentMessage(AgentMessageEvent {
             message: "Second attempt complete.".into(),
             phase: None,
-            memory_citation: None,
             delivery: None,
             questions: None,
         }),
@@ -1085,7 +1076,6 @@ fn marks_turn_as_interrupted_when_aborted() {
             id: "item-2".into(),
             text: "Working...".into(),
             phase: None,
-            memory_citation: None,
             delivery: None,
             questions: None,
         }
@@ -1111,7 +1101,6 @@ fn marks_turn_as_interrupted_when_aborted() {
             id: "item-4".into(),
             text: "Second attempt complete.".into(),
             phase: None,
-            memory_citation: None,
             delivery: None,
             questions: None,
         }
@@ -1132,7 +1121,6 @@ fn drops_last_turns_on_thread_rollback() {
         EventMsg::AgentMessage(AgentMessageEvent {
             message: "A1".into(),
             phase: None,
-            memory_citation: None,
             delivery: None,
             questions: None,
         }),
@@ -1147,7 +1135,6 @@ fn drops_last_turns_on_thread_rollback() {
         EventMsg::AgentMessage(AgentMessageEvent {
             message: "A2".into(),
             phase: None,
-            memory_citation: None,
             delivery: None,
             questions: None,
         }),
@@ -1163,7 +1150,6 @@ fn drops_last_turns_on_thread_rollback() {
         EventMsg::AgentMessage(AgentMessageEvent {
             message: "A3".into(),
             phase: None,
-            memory_citation: None,
             delivery: None,
             questions: None,
         }),
@@ -1195,7 +1181,6 @@ fn drops_last_turns_on_thread_rollback() {
                 id: "item-2".into(),
                 text: "A1".into(),
                 phase: None,
-                memory_citation: None,
                 delivery: None,
                 questions: None,
             },
@@ -1216,7 +1201,6 @@ fn drops_last_turns_on_thread_rollback() {
                 id: "item-4".into(),
                 text: "A3".into(),
                 phase: None,
-                memory_citation: None,
                 delivery: None,
                 questions: None,
             },
@@ -1238,7 +1222,6 @@ fn thread_rollback_clears_all_turns_when_num_turns_exceeds_history() {
         EventMsg::AgentMessage(AgentMessageEvent {
             message: "A1".into(),
             phase: None,
-            memory_citation: None,
             delivery: None,
             questions: None,
         }),
@@ -1253,7 +1236,6 @@ fn thread_rollback_clears_all_turns_when_num_turns_exceeds_history() {
         EventMsg::AgentMessage(AgentMessageEvent {
             message: "A2".into(),
             phase: None,
-            memory_citation: None,
             delivery: None,
             questions: None,
         }),
@@ -2288,7 +2270,6 @@ fn late_turn_complete_does_not_close_active_turn() {
         EventMsg::AgentMessage(AgentMessageEvent {
             message: "still in b".into(),
             phase: None,
-            memory_citation: None,
             delivery: None,
             questions: None,
         }),
@@ -2465,7 +2446,6 @@ fn late_turn_aborted_does_not_interrupt_active_turn() {
         EventMsg::AgentMessage(AgentMessageEvent {
             message: "still in b".into(),
             phase: None,
-            memory_citation: None,
             delivery: None,
             questions: None,
         }),
@@ -2629,7 +2609,6 @@ fn rollback_failed_error_does_not_mark_turn_failed() {
         EventMsg::AgentMessage(AgentMessageEvent {
             message: "done".into(),
             phase: None,
-            memory_citation: None,
             delivery: None,
             questions: None,
         }),

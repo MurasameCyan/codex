@@ -1918,98 +1918,6 @@ async fn handle_start_side_seeds_navigation_before_thread_started() -> Result<()
 }
 
 #[tokio::test]
-async fn update_memory_settings_persists_and_updates_widget_config() -> Result<()> {
-    let (mut app, _app_event_rx, _op_rx) = Box::pin(make_test_app_with_channels()).await;
-    let codex_home = tempdir()?;
-    app.config.codex_home = codex_home.path().to_path_buf().abs();
-    let mut app_server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
-
-    Box::pin(app.update_memory_settings_with_app_server(
-        &mut app_server,
-        /*use_memories*/ false,
-        /*generate_memories*/ false,
-    ))
-    .await;
-
-    assert!(!app.config.memories.use_memories);
-    assert!(!app.config.memories.generate_memories);
-    assert!(!app.chat_widget.config_ref().memories.use_memories);
-    assert!(!app.chat_widget.config_ref().memories.generate_memories);
-
-    let config = std::fs::read_to_string(codex_home.path().join("config.toml"))?;
-    let config_value = toml::from_str::<TomlValue>(&config)?;
-    let memories = config_value
-        .as_table()
-        .and_then(|table| table.get("memories"))
-        .and_then(TomlValue::as_table)
-        .expect("memories table should exist");
-    assert_eq!(
-        memories.get("use_memories"),
-        Some(&TomlValue::Boolean(false))
-    );
-    assert_eq!(
-        memories.get("generate_memories"),
-        Some(&TomlValue::Boolean(false))
-    );
-    assert!(
-        !memories.contains_key("disable_on_external_context")
-            && !memories.contains_key("no_memories_if_mcp_or_web_search"),
-        "the TUI menu should not write the external-context memory setting"
-    );
-    app_server.shutdown().await?;
-    Ok(())
-}
-
-#[test]
-fn update_memory_settings_updates_current_thread_memory_mode() -> Result<()> {
-    const WORKER_THREADS: usize = 1;
-    const TEST_STACK_SIZE_BYTES: usize = 8 * 1024 * 1024;
-
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(WORKER_THREADS)
-        .thread_stack_size(TEST_STACK_SIZE_BYTES)
-        .enable_all()
-        .build()?;
-
-    runtime.block_on(async {
-        let (mut app, _app_event_rx, _op_rx) = Box::pin(make_test_app_with_channels()).await;
-        let codex_home = tempdir()?;
-        app.config.codex_home = codex_home.path().to_path_buf().abs();
-        app.config.sqlite = codex_state::SqliteConfig::new_for_testing(codex_home.path().abs());
-        // Seed the previous setting so this test exercises the thread-mode update path.
-        app.config.memories.generate_memories = true;
-
-        let mut app_server =
-            Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
-        let started = app_server.start_thread(&app.config).await?;
-        let thread_id = started.session.thread_id;
-        app.active_thread_id = Some(thread_id);
-
-        Box::pin(app.update_memory_settings_with_app_server(
-            &mut app_server,
-            /*use_memories*/ true,
-            /*generate_memories*/ false,
-        ))
-        .await;
-
-        let state_db = codex_state::StateRuntime::init(
-            codex_state::SqliteConfig::new_for_testing(codex_home.path().abs()),
-            app.config.model_provider_id.clone(),
-        )
-        .await
-        .expect("state db should initialize");
-        let memory_mode = state_db
-            .get_thread_memory_mode(thread_id)
-            .await
-            .expect("thread memory mode should be readable");
-        assert_eq!(memory_mode.as_deref(), Some("disabled"));
-
-        app_server.shutdown().await?;
-        Ok(())
-    })
-}
-
-#[tokio::test]
 async fn resume_rejects_selected_config_profile_permission_definitions() -> Result<()> {
     let home = tempdir()?;
     std::fs::write(
@@ -2981,7 +2889,6 @@ async fn active_thread_file_change_approval_recovers_buffered_changes() {
                 id: "agent-1".to_string(),
                 text: "streaming".to_string(),
                 phase: None,
-                memory_citation: None,
                 delivery: None,
                 questions: None,
             },
@@ -7159,7 +7066,6 @@ async fn replay_thread_snapshot_replays_turn_history_in_order() {
                             id: "assistant-2".to_string(),
                             text: "done".to_string(),
                             phase: None,
-                            memory_citation: None,
                             delivery: None,
                             questions: None,
                         },

@@ -43,7 +43,6 @@ use codex_protocol::protocol::SessionConfiguredEvent;
 use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::Submission;
 use codex_protocol::protocol::ThreadHistoryMode;
-use codex_protocol::protocol::ThreadMemoryMode;
 use codex_protocol::protocol::ThreadSettingsSnapshot;
 use codex_protocol::protocol::ThreadSource;
 use codex_protocol::protocol::TokenUsageInfo;
@@ -466,10 +465,6 @@ impl CodexThread {
     }
 
     /// Persist whether this thread is eligible for future memory generation.
-    pub async fn set_thread_memory_mode(&self, mode: ThreadMemoryMode) -> anyhow::Result<()> {
-        self.session.set_thread_memory_mode(mode).await
-    }
-
     pub async fn preview_rewind(
         &self,
         before_turn_id: Option<&str>,

@@ -416,7 +416,6 @@ fn parent_owned_command_is_allowed(command: SlashCommand, args: &str) -> bool {
                 | SlashCommand::ElevateSandbox
                 | SlashCommand::SandboxReadRoot
                 | SlashCommand::Experimental
-                | SlashCommand::Memories
                 | SlashCommand::Quit
                 | SlashCommand::Exit
                 | SlashCommand::Logout
@@ -436,8 +435,6 @@ fn parent_owned_command_is_allowed(command: SlashCommand, args: &str) -> bool {
                 | SlashCommand::Ps
                 | SlashCommand::Tasks
                 | SlashCommand::Stop
-                | SlashCommand::MemoryDrop
-                | SlashCommand::MemoryUpdate
                 | SlashCommand::Mcp
                 | SlashCommand::Rollout
         )

@@ -338,7 +338,6 @@ async fn section_listing_uses_sqlite_metadata_without_reading_rollouts() {
             /*builder*/ None,
             &[],
             /*archived_only*/ None,
-            /*new_thread_memory_mode*/ None,
         )
         .await;
         store

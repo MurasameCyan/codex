@@ -7,7 +7,6 @@ use codex_protocol::ThreadId;
 use codex_protocol::protocol::GitInfo;
 use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::ThreadHistoryMode;
-use codex_protocol::protocol::ThreadMemoryMode;
 use codex_rollout::RolloutItem;
 use codex_rollout::append_rollout_item_to_path;
 use codex_rollout::append_thread_name;
@@ -66,7 +65,7 @@ pub(super) async fn update_thread_metadata(
 
     let staged_requires_rollout_compat = pending_patch
         .as_ref()
-        .is_some_and(|patch| patch.memory_mode.is_some() || patch.git_info.is_some());
+        .is_some_and(|patch| patch.git_info.is_some());
     let requires_rollout_compat =
         staged_requires_rollout_compat || requires_rollout_compatibility_update(&patch);
     let has_explicit_metadata = patch.name.is_some() || requires_rollout_compat;
@@ -163,10 +162,6 @@ pub(super) async fn update_thread_metadata(
     })?;
     let name = patch.name;
     let git_info = patch.git_info;
-    if let Some(memory_mode) = patch.memory_mode {
-        apply_thread_memory_mode(resolved_rollout.path.as_path(), thread_id, memory_mode).await?;
-        refresh_resolved_rollout_path(&mut resolved_rollout).await;
-    }
 
     let state_db_ctx = store.state_db().await;
     codex_rollout::state_db::reconcile_rollout(
@@ -177,7 +172,6 @@ pub(super) async fn update_thread_metadata(
         &[],
         /*archived_only*/
         (resolved_rollout.location == RolloutLocation::Archived).then_some(true),
-        /*new_thread_memory_mode*/ None,
     )
     .await;
 
@@ -214,32 +208,22 @@ pub(super) async fn update_thread_metadata(
                     message: format!("thread metadata unavailable before git update: {thread_id}"),
                 });
             };
-            let memory_mode = state_db
-                .get_thread_memory_mode(thread_id)
-                .await
-                .map_err(|err| ThreadStoreError::Internal {
-                    message: format!("failed to read memory mode for thread {thread_id}: {err}"),
-                })?;
             let existing_git_info = git_info_from_parts(
                 metadata.git_sha,
                 metadata.git_branch,
                 metadata.git_origin_url,
             );
-            Some((
-                resolve_git_info_patch(existing_git_info, git_info),
-                memory_mode,
-            ))
+            Some(resolve_git_info_patch(existing_git_info, git_info))
         }
         None => None,
     };
-    if let Some(((sha, branch, origin_url), memory_mode)) = resolved_git_info.as_ref() {
+    if let Some((sha, branch, origin_url)) = resolved_git_info.as_ref() {
         apply_thread_git_info_to_rollout(
             resolved_rollout.path.as_path(),
             thread_id,
             sha,
             branch,
             origin_url,
-            memory_mode.as_deref(),
         )
         .await?;
         refresh_resolved_rollout_path(&mut resolved_rollout).await;
@@ -267,7 +251,7 @@ pub(super) async fn update_thread_metadata(
             .await?
         }
     };
-    if let Some(((sha, branch, origin_url), _memory_mode)) = resolved_git_info {
+    if let Some((sha, branch, origin_url)) = resolved_git_info {
         thread.git_info = git_info_from_parts(sha, branch, origin_url);
     }
     if pending_patch.is_some() {
@@ -535,14 +519,6 @@ async fn apply_metadata_update(
                         ),
                     })?;
             }
-            if let Some(memory_mode) = patch.memory_mode {
-                state_db
-                    .set_thread_memory_mode(thread_id, memory_mode_as_str(memory_mode))
-                    .await
-                    .map_err(|err| ThreadStoreError::Internal {
-                        message: format!("failed to update memory mode for {thread_id}: {err}"),
-                    })?;
-            }
             if let Some(daybreak_enabled) = patch.daybreak_enabled
                 && !state_db
                     .set_thread_daybreak_enabled(thread_id, daybreak_enabled)
@@ -663,7 +639,7 @@ async fn canonical_history_mode(
 }
 
 fn requires_rollout_compatibility_update(patch: &ThreadMetadataPatch) -> bool {
-    if patch.memory_mode.is_none() && patch.git_info.is_none() {
+    if patch.git_info.is_none() {
         return false;
     }
     !has_observed_metadata_facts(patch)
@@ -803,7 +779,6 @@ async fn apply_thread_git_info_to_rollout(
     sha: &Option<String>,
     branch: &Option<String>,
     origin_url: &Option<SanitizedGitUrl>,
-    memory_mode: Option<&str>,
 ) -> ThreadStoreResult<()> {
     let mut session_meta =
         read_session_meta_line(rollout_path)
@@ -825,50 +800,11 @@ async fn apply_thread_git_info_to_rollout(
         branch: branch.clone(),
         repository_url: origin_url.clone(),
     });
-    session_meta.meta.memory_mode = memory_mode.map(str::to_string);
     append_rollout_item_to_path(rollout_path, &RolloutItem::SessionMeta(session_meta))
         .await
         .map_err(|err| ThreadStoreError::Internal {
             message: format!("failed to set thread git metadata: {err}"),
         })
-}
-
-async fn apply_thread_memory_mode(
-    rollout_path: &Path,
-    thread_id: ThreadId,
-    memory_mode: ThreadMemoryMode,
-) -> ThreadStoreResult<()> {
-    let mut session_meta =
-        read_session_meta_line(rollout_path)
-            .await
-            .map_err(|err| ThreadStoreError::Internal {
-                message: format!("failed to set thread memory mode: {err}"),
-            })?;
-    if session_meta.meta.id != thread_id {
-        return Err(ThreadStoreError::Internal {
-            message: format!(
-                "failed to set thread memory mode: rollout session metadata id mismatch: expected {thread_id}, found {}",
-                session_meta.meta.id
-            ),
-        });
-    }
-
-    // Memory-mode updates should not modify git metadata. The rollout replay
-    // code will preserve the latest prior git marker when this field is absent.
-    session_meta.git = None;
-    session_meta.meta.memory_mode = Some(memory_mode_as_str(memory_mode).to_string());
-    append_rollout_item_to_path(rollout_path, &RolloutItem::SessionMeta(session_meta))
-        .await
-        .map_err(|err| ThreadStoreError::Internal {
-            message: format!("failed to set thread memory mode: {err}"),
-        })
-}
-
-fn memory_mode_as_str(mode: ThreadMemoryMode) -> &'static str {
-    match mode {
-        ThreadMemoryMode::Enabled => "enabled",
-        ThreadMemoryMode::Disabled => "disabled",
-    }
 }
 
 fn rollout_path_is_archived(store: &LocalThreadStore, path: &Path) -> bool {

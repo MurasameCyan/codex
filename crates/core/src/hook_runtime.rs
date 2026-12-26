@@ -34,7 +34,6 @@ use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::HookCompletedEvent;
 use codex_protocol::protocol::HookEventName;
 use codex_protocol::protocol::HookExecutionMode;
-use codex_protocol::protocol::HookHandlerType;
 use codex_protocol::protocol::HookOutputEntryKind;
 use codex_protocol::protocol::HookRunStatus;
 use codex_protocol::protocol::HookRunSummary;
@@ -44,7 +43,6 @@ use codex_protocol::protocol::InternalSessionSource;
 use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::SubAgentSource;
 use codex_protocol::protocol::WarningEvent;
-use codex_rollout::state_db;
 use codex_thread_store::PersistContext;
 use codex_thread_store::ReadThreadParams;
 use serde_json::Map;
@@ -825,23 +823,6 @@ pub(crate) async fn emit_hook_completed_events(
     turn_context: &Arc<TurnContext>,
     completed_events: Vec<HookCompletedEvent>,
 ) {
-    if turn_context.config.memories.disable_on_external_context
-        && completed_events.iter().any(|completed| {
-            completed.run.handler_type == HookHandlerType::McpTool
-                && matches!(
-                    completed.run.status,
-                    HookRunStatus::Completed | HookRunStatus::Blocked | HookRunStatus::Stopped
-                )
-        })
-    {
-        state_db::mark_thread_memory_mode_polluted(
-            sess.services.state_db.as_deref(),
-            sess.thread_id,
-            "mcp_tool_hook",
-        )
-        .await;
-    }
-
     for completed in completed_events {
         emit_hook_completed_metrics(turn_context, &completed);
         track_hook_completed_analytics(sess, turn_context, &completed);

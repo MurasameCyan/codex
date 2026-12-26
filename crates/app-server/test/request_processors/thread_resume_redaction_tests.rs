@@ -19,7 +19,6 @@ fn redacts_mcp_success_result_and_removes_image_generation() {
             id: "agent-1".to_string(),
             text: "kept".to_string(),
             phase: None,
-            memory_citation: None,
             delivery: None,
             questions: None,
         },
@@ -71,7 +70,6 @@ fn redacts_mcp_success_result_and_removes_image_generation() {
             id: "agent-1".to_string(),
             text: "kept".to_string(),
             phase: None,
-            memory_citation: None,
             delivery: None,
             questions: None,
         }

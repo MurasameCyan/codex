@@ -63,7 +63,6 @@ pub(crate) async fn start_temporary_thread(
         ("features.goals".to_string(), false.into()),
         ("features.hooks".to_string(), false.into()),
         ("features.image_generation".to_string(), false.into()),
-        ("features.memories".to_string(), false.into()),
         ("features.multi_agent".to_string(), false.into()),
         (
             "features.request_permissions_tool".to_string(),

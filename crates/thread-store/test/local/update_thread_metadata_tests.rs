@@ -76,7 +76,6 @@ async fn section_moves_persist_in_sqlite_without_changing_the_rollout() {
         /*builder*/ None,
         &[],
         /*archived_only*/ None,
-        /*new_thread_memory_mode*/ None,
     )
     .await;
     store
@@ -303,46 +302,6 @@ async fn paginated_name_updates_use_sqlite_without_rollout_writes() {
 }
 
 #[tokio::test]
-async fn update_thread_metadata_sets_memory_mode_on_active_rollout() {
-    let home = TempDir::new().expect("temp dir");
-    let config = test_config(home.path());
-    let uuid = Uuid::from_u128(302);
-    let thread_id = ThreadId::from_string(&uuid.to_string()).expect("valid thread id");
-    let path = write_session_file(home.path(), "2025-01-03T14-30-00", uuid).expect("session file");
-    let runtime = codex_state::StateRuntime::init(
-        codex_state::SqliteConfig::new_for_testing(home.path().abs()),
-        config.default_model_provider_id.clone(),
-    )
-    .await
-    .expect("state db should initialize");
-    let store = LocalThreadStore::new(config.clone(), Some(runtime.clone()));
-
-    let thread = store
-        .update_thread_metadata(UpdateThreadMetadataParams {
-            thread_id,
-            patch: ThreadMetadataPatch {
-                memory_mode: Some(ThreadMemoryMode::Disabled),
-                ..Default::default()
-            },
-            include_archived: false,
-        })
-        .await
-        .expect("set thread memory mode")
-        .expect("local store returns updated thread");
-
-    assert_eq!(thread.thread_id, thread_id);
-    let appended = last_rollout_item(path.as_path());
-    assert_eq!(appended["type"], "session_meta");
-    assert_eq!(appended["payload"]["id"], thread_id.to_string());
-    assert_eq!(appended["payload"]["memory_mode"], "disabled");
-    let memory_mode = runtime
-        .get_thread_memory_mode(thread_id)
-        .await
-        .expect("thread memory mode should be readable");
-    assert_eq!(memory_mode.as_deref(), Some("disabled"));
-}
-
-#[tokio::test]
 async fn update_thread_metadata_updates_paginated_git_info_in_sqlite_only() {
     let home = TempDir::new().expect("temp dir");
     let config = test_config(home.path());
@@ -369,7 +328,6 @@ async fn update_thread_metadata_updates_paginated_git_info_in_sqlite_only() {
         /*builder*/ None,
         &[],
         /*archived_only*/ None,
-        /*new_thread_memory_mode*/ None,
     )
     .await;
     let mut stale_metadata = runtime
@@ -428,7 +386,6 @@ async fn update_thread_metadata_updates_paginated_git_info_in_sqlite_only() {
         /*builder*/ None,
         &[],
         /*archived_only*/ None,
-        /*new_thread_memory_mode*/ None,
     )
     .await;
     let thread = store
@@ -447,79 +404,17 @@ async fn update_thread_metadata_updates_paginated_git_info_in_sqlite_only() {
 }
 
 #[tokio::test]
-async fn update_thread_metadata_preserves_memory_mode_when_updating_git_info() {
+async fn update_thread_metadata_uses_live_rollout_path_for_external_resume() {
     let home = TempDir::new().expect("temp dir");
+    let external_home = TempDir::new().expect("external temp dir");
     let config = test_config(home.path());
-    let uuid = Uuid::from_u128(312);
-    let thread_id = ThreadId::from_string(&uuid.to_string()).expect("valid thread id");
-    let path = write_session_file(home.path(), "2025-01-03T18-30-00", uuid).expect("session file");
     let runtime = codex_state::StateRuntime::init(
         config.sqlite.clone(),
         config.default_model_provider_id.clone(),
     )
     .await
     .expect("state db should initialize");
-    let store = LocalThreadStore::new(config.clone(), Some(runtime.clone()));
-
-    store
-        .update_thread_metadata(UpdateThreadMetadataParams {
-            thread_id,
-            patch: ThreadMetadataPatch {
-                memory_mode: Some(ThreadMemoryMode::Disabled),
-                ..Default::default()
-            },
-            include_archived: false,
-        })
-        .await
-        .expect("set memory mode");
-
-    let thread = store
-        .update_thread_metadata(UpdateThreadMetadataParams {
-            thread_id,
-            patch: ThreadMetadataPatch {
-                git_info: Some(GitInfoPatch {
-                    branch: Some(Some("feature".to_string())),
-                    ..Default::default()
-                }),
-                ..Default::default()
-            },
-            include_archived: false,
-        })
-        .await
-        .expect("set git metadata")
-        .expect("local store returns updated thread");
-
-    assert_eq!(
-        thread.git_info.expect("git info").branch.as_deref(),
-        Some("feature")
-    );
-    let appended = last_rollout_item(path.as_path());
-    assert_eq!(appended["type"], "session_meta");
-    assert_eq!(appended["payload"]["memory_mode"], "disabled");
-    assert_eq!(appended["payload"]["git"]["branch"], "feature");
-
-    codex_rollout::state_db::reconcile_rollout(
-        Some(runtime.as_ref()),
-        path.as_path(),
-        config.default_model_provider_id.as_str(),
-        /*builder*/ None,
-        &[],
-        /*archived_only*/ None,
-        /*new_thread_memory_mode*/ None,
-    )
-    .await;
-    let memory_mode = runtime
-        .get_thread_memory_mode(thread_id)
-        .await
-        .expect("thread memory mode should be readable");
-    assert_eq!(memory_mode.as_deref(), Some("disabled"));
-}
-
-#[tokio::test]
-async fn update_thread_metadata_uses_live_rollout_path_for_external_resume() {
-    let home = TempDir::new().expect("temp dir");
-    let external_home = TempDir::new().expect("external temp dir");
-    let store = LocalThreadStore::new(test_config(home.path()), /*state_db*/ None);
+    let store = LocalThreadStore::new(config, Some(runtime));
     let uuid = Uuid::from_u128(307);
     let thread_id = ThreadId::from_string(&uuid.to_string()).expect("valid thread id");
     let path = write_session_file(external_home.path(), "2025-01-03T14-45-00", uuid)
@@ -540,20 +435,23 @@ async fn update_thread_metadata_uses_live_rollout_path_for_external_resume() {
         .update_thread_metadata(UpdateThreadMetadataParams {
             thread_id,
             patch: ThreadMetadataPatch {
-                memory_mode: Some(ThreadMemoryMode::Disabled),
+                git_info: Some(GitInfoPatch {
+                    branch: Some(Some("external".to_string())),
+                    ..Default::default()
+                }),
                 ..Default::default()
             },
             include_archived: false,
         })
         .await
-        .expect("set memory mode on external live thread")
+        .expect("set git metadata on external live thread")
         .expect("local store returns updated thread");
 
     assert_eq!(thread.thread_id, thread_id);
     assert!(thread.rollout_path.is_some());
     let appended = last_rollout_item(path.as_path());
     assert_eq!(appended["type"], "session_meta");
-    assert_eq!(appended["payload"]["memory_mode"], "disabled");
+    assert_eq!(appended["payload"]["git"]["branch"], "external");
 }
 
 #[tokio::test]
@@ -785,7 +683,6 @@ async fn update_thread_metadata_clears_git_info_fields() {
         /*builder*/ None,
         &[],
         /*archived_only*/ None,
-        /*new_thread_memory_mode*/ None,
     )
     .await;
     let thread = store
@@ -796,40 +693,6 @@ async fn update_thread_metadata_clears_git_info_fields() {
         })
         .await
         .expect("read thread after reconcile");
-    assert!(thread.git_info.is_none());
-
-    store
-        .update_thread_metadata(UpdateThreadMetadataParams {
-            thread_id,
-            patch: ThreadMetadataPatch {
-                memory_mode: Some(ThreadMemoryMode::Disabled),
-                ..Default::default()
-            },
-            include_archived: false,
-        })
-        .await
-        .expect("set memory mode after git clear");
-    let appended = last_rollout_item(path.as_path());
-    assert_eq!(appended["type"], "session_meta");
-    assert_eq!(appended["payload"].get("git"), None);
-    codex_rollout::state_db::reconcile_rollout(
-        Some(runtime.as_ref()),
-        path.as_path(),
-        config.default_model_provider_id.as_str(),
-        /*builder*/ None,
-        &[],
-        /*archived_only*/ None,
-        /*new_thread_memory_mode*/ None,
-    )
-    .await;
-    let thread = store
-        .read_thread(ReadThreadParams {
-            thread_id,
-            include_archived: false,
-            include_history: false,
-        })
-        .await
-        .expect("read thread after memory mode update with no git");
     assert!(thread.git_info.is_none());
 
     assert_eq!(
@@ -858,49 +721,19 @@ async fn update_thread_metadata_clears_git_info_fields() {
     assert_eq!(git_info.commit_hash, None);
     assert_eq!(git_info.branch.as_deref(), Some("feature"));
     assert_eq!(git_info.repository_url, None);
-
-    store
-        .update_thread_metadata(UpdateThreadMetadataParams {
-            thread_id,
-            patch: ThreadMetadataPatch {
-                memory_mode: Some(ThreadMemoryMode::Disabled),
-                ..Default::default()
-            },
-            include_archived: false,
-        })
-        .await
-        .expect("set memory mode after git clear and partial update");
-    let appended = last_rollout_item(path.as_path());
-    assert_eq!(appended["type"], "session_meta");
-    assert_eq!(appended["payload"].get("git"), None);
-    codex_rollout::state_db::reconcile_rollout(
-        Some(runtime.as_ref()),
-        path.as_path(),
-        config.default_model_provider_id.as_str(),
-        /*builder*/ None,
-        &[],
-        /*archived_only*/ None,
-        /*new_thread_memory_mode*/ None,
-    )
-    .await;
-    let thread = store
-        .read_thread(ReadThreadParams {
-            thread_id,
-            include_archived: false,
-            include_history: false,
-        })
-        .await
-        .expect("read thread after memory mode update");
-    let git_info = thread.git_info.expect("branch should remain present");
-    assert_eq!(git_info.commit_hash, None);
-    assert_eq!(git_info.branch.as_deref(), Some("feature"));
-    assert_eq!(git_info.repository_url, None);
 }
 
 #[tokio::test]
 async fn update_thread_metadata_rejects_mismatched_session_meta_id() {
     let home = TempDir::new().expect("temp dir");
-    let store = LocalThreadStore::new(test_config(home.path()), /*state_db*/ None);
+    let config = test_config(home.path());
+    let runtime = codex_state::StateRuntime::init(
+        config.sqlite.clone(),
+        config.default_model_provider_id.clone(),
+    )
+    .await
+    .expect("state db should initialize");
+    let store = LocalThreadStore::new(config, Some(runtime));
     let filename_uuid = Uuid::from_u128(303);
     let metadata_uuid = Uuid::from_u128(304);
     let thread_id = ThreadId::from_string(&filename_uuid.to_string()).expect("valid thread id");
@@ -917,7 +750,10 @@ async fn update_thread_metadata_rejects_mismatched_session_meta_id() {
         .update_thread_metadata(UpdateThreadMetadataParams {
             thread_id,
             patch: ThreadMetadataPatch {
-                memory_mode: Some(ThreadMemoryMode::Enabled),
+                git_info: Some(GitInfoPatch {
+                    branch: Some(Some("mismatch".to_string())),
+                    ..Default::default()
+                }),
                 ..Default::default()
             },
             include_archived: false,
@@ -949,7 +785,6 @@ async fn update_thread_metadata_applies_combined_explicit_patch() {
             thread_id,
             patch: ThreadMetadataPatch {
                 name: Some(Some("Combined metadata".to_string())),
-                memory_mode: Some(ThreadMemoryMode::Disabled),
                 git_info: Some(GitInfoPatch {
                     branch: Some(Some("combined".to_string())),
                     ..Default::default()
@@ -969,27 +804,17 @@ async fn update_thread_metadata_applies_combined_explicit_patch() {
     );
     let appended = last_rollout_item(path.as_path());
     assert_eq!(appended["type"], "session_meta");
-    assert_eq!(appended["payload"]["memory_mode"], "disabled");
     assert_eq!(appended["payload"]["git"]["branch"], "combined");
     let latest_name = codex_rollout::find_thread_name_by_id(home.path(), &thread_id)
         .await
         .expect("find thread name");
     assert_eq!(latest_name.as_deref(), Some("Combined metadata"));
-    let memory_mode = runtime
-        .get_thread_memory_mode(thread_id)
-        .await
-        .expect("thread memory mode should be readable");
-    assert_eq!(memory_mode.as_deref(), Some("disabled"));
 }
 
 #[test]
 fn sqlite_failures_are_best_effort_for_legacy_rollout_compat_updates() {
     assert!(!sqlite_write_failure_should_block(&ThreadMetadataPatch {
         name: Some(Some("User chosen name".to_string())),
-        ..Default::default()
-    }));
-    assert!(!sqlite_write_failure_should_block(&ThreadMetadataPatch {
-        memory_mode: Some(ThreadMemoryMode::Disabled),
         ..Default::default()
     }));
 }
@@ -1006,7 +831,6 @@ fn sqlite_failures_are_best_effort_for_observed_metadata_updates() {
             branch: Some(Some("main".to_string())),
             ..Default::default()
         }),
-        memory_mode: Some(ThreadMemoryMode::Enabled),
         ..Default::default()
     }));
 }
@@ -1343,7 +1167,6 @@ async fn update_thread_metadata_keeps_archived_thread_archived_in_sqlite() {
         /*builder*/ None,
         &[],
         /*archived_only*/ Some(true),
-        /*new_thread_memory_mode*/ None,
     )
     .await;
     assert!(
@@ -1407,7 +1230,6 @@ async fn update_thread_metadata_keeps_live_archived_thread_archived_in_sqlite() 
         /*builder*/ None,
         &[],
         /*archived_only*/ Some(true),
-        /*new_thread_memory_mode*/ None,
     )
     .await;
     store
@@ -1450,7 +1272,6 @@ fn test_thread_metadata() -> ThreadPersistenceMetadata {
     ThreadPersistenceMetadata {
         cwd: Some(std::env::current_dir().expect("cwd")),
         model_provider: "test-provider".to_string(),
-        memory_mode: ThreadMemoryMode::Enabled,
     }
 }
 

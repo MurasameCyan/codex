@@ -142,7 +142,6 @@ fn progress_tracker_deduplicates_item_and_legacy_begin_events_and_caps_recent_ac
         !tracker.observe_event(&EventMsg::AgentMessage(AgentMessageEvent {
             message: "  Final summary line  ".to_string(),
             phase: None,
-            memory_citation: None,
             delivery: None,
             questions: None,
         }))

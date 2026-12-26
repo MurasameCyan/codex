@@ -17,12 +17,10 @@ use crate::tools::router::ToolRouter;
 use crate::tools::router::tool_log_payload;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::Result;
-use codex_protocol::memory_citation::MemoryCitation;
 use codex_protocol::models::FunctionCallOutputBody;
 use codex_protocol::models::FunctionCallOutputPayload;
 use codex_protocol::models::ResponseInputItem;
 use codex_protocol::models::ResponseItem;
-use codex_rollout::state_db;
 use codex_utils_stream_parser::strip_proposed_plan_blocks;
 use futures::Future;
 use tracing::debug;
@@ -36,22 +34,6 @@ fn strip_hidden_assistant_markup(text: &str, plan_mode: bool) -> String {
     } else {
         without_citations
     }
-}
-
-fn strip_hidden_assistant_markup_and_parse_memory_citation(
-    text: &str,
-    plan_mode: bool,
-) -> (
-    String,
-    Option<codex_protocol::memory_citation::MemoryCitation>,
-) {
-    let (without_citations, _citations) = strip_citations(text);
-    let visible_text = if plan_mode {
-        strip_proposed_plan_blocks(&without_citations)
-    } else {
-        without_citations
-    };
-    (visible_text, None)
 }
 
 pub(crate) fn raw_assistant_output_text_from_item(item: &ResponseItem) -> Option<String> {
@@ -89,69 +71,10 @@ pub(crate) async fn record_completed_response_item_with_finalized_facts(
     sess: &Session,
     turn_context: &TurnContext,
     item: &ResponseItem,
-    finalized_facts: Option<&FinalizedTurnItemFacts>,
+    _finalized_facts: Option<&FinalizedTurnItemFacts>,
 ) {
     sess.record_conversation_items(turn_context, std::slice::from_ref(item))
         .await;
-    mark_thread_memory_mode_polluted_if_external_context(sess, turn_context, item).await;
-    let has_memory_citation = if let Some(memory_citation) =
-        finalized_facts.and_then(|facts| facts.memory_citation.as_ref())
-    {
-        record_stage1_output_usage_for_memory_citation(
-            sess.services.state_db.as_ref(),
-            memory_citation,
-        )
-        .await
-    } else {
-        record_stage1_output_usage_and_detect_memory_citation(sess.services.state_db.as_ref(), item)
-            .await
-    };
-    if has_memory_citation {
-        sess.record_memory_citation_for_turn(&turn_context.sub_id)
-            .await;
-    }
-}
-
-fn response_item_may_include_external_context(item: &ResponseItem) -> bool {
-    matches!(
-        item,
-        ResponseItem::ToolSearchCall { .. }
-            | ResponseItem::ToolSearchOutput { .. }
-            | ResponseItem::WebSearchCall { .. }
-            | ResponseItem::FunctionCallOutput { call_id: None, .. }
-    )
-}
-
-pub(crate) async fn mark_thread_memory_mode_polluted_if_external_context(
-    sess: &Session,
-    turn_context: &TurnContext,
-    item: &ResponseItem,
-) {
-    if !turn_context.config.memories.disable_on_external_context
-        || !response_item_may_include_external_context(item)
-    {
-        return;
-    }
-    state_db::mark_thread_memory_mode_polluted(
-        sess.services.state_db.as_deref(),
-        sess.thread_id,
-        "record_completed_response_item",
-    )
-    .await;
-}
-
-async fn record_stage1_output_usage_and_detect_memory_citation(
-    _state_db_ctx: Option<&state_db::StateDbHandle>,
-    _item: &ResponseItem,
-) -> bool {
-    false
-}
-
-async fn record_stage1_output_usage_for_memory_citation(
-    _state_db_ctx: Option<&state_db::StateDbHandle>,
-    _memory_citation: &MemoryCitation,
-) -> bool {
-    false
 }
 
 /// Handle a completed output item from the model stream, recording it and
@@ -204,7 +127,6 @@ pub(crate) struct FinalizedTurnItem {
 
 #[derive(Clone, Default)]
 pub(crate) struct FinalizedTurnItemFacts {
-    pub(crate) memory_citation: Option<MemoryCitation>,
     pub(crate) last_agent_message: Option<String>,
 }
 
@@ -216,7 +138,7 @@ pub(crate) async fn finalize_non_tool_response_item(
 ) -> Option<FinalizedTurnItem> {
     let turn_item =
         handle_non_tool_response_item(sess, contributor_policy, item, plan_mode).await?;
-    let (memory_citation, last_agent_message) = match &turn_item {
+    let last_agent_message = match &turn_item {
         TurnItem::AgentMessage(agent_message) => {
             let combined = agent_message
                 .content
@@ -225,21 +147,17 @@ pub(crate) async fn finalize_non_tool_response_item(
                     codex_protocol::items::AgentMessageContent::Text { text } => text.as_str(),
                 })
                 .collect::<String>();
-            let last_agent_message = if combined.trim().is_empty() {
+            if combined.trim().is_empty() {
                 None
             } else {
                 Some(combined)
-            };
-            (agent_message.memory_citation.clone(), last_agent_message)
+            }
         }
-        _ => (None, None),
+        _ => None,
     };
     Some(FinalizedTurnItem {
         turn_item,
-        facts: FinalizedTurnItemFacts {
-            memory_citation,
-            last_agent_message,
-        },
+        facts: FinalizedTurnItemFacts { last_agent_message },
     })
 }
 
@@ -407,13 +325,9 @@ pub(crate) async fn finalize_turn_item(
                 codex_protocol::items::AgentMessageContent::Text { text } => text.as_str(),
             })
             .collect::<String>();
-        let (stripped, memory_citation) =
-            strip_hidden_assistant_markup_and_parse_memory_citation(&combined, plan_mode);
+        let stripped = strip_hidden_assistant_markup(&combined, plan_mode);
         agent_message.content =
             vec![codex_protocol::items::AgentMessageContent::Text { text: stripped }];
-        if agent_message.memory_citation.is_none() {
-            agent_message.memory_citation = memory_citation;
-        }
     }
 }
 

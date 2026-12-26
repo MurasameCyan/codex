@@ -89,7 +89,6 @@ async fn list_threads_filters_by_spawn_relationship() {
                 metadata: ThreadPersistenceMetadata {
                     cwd: None,
                     model_provider: "test-provider".to_string(),
-                    memory_mode: ThreadMemoryMode::Enabled,
                 },
             })
             .await
@@ -386,7 +385,6 @@ fn thread_metadata() -> ThreadPersistenceMetadata {
     ThreadPersistenceMetadata {
         cwd: None,
         model_provider: "test-provider".to_string(),
-        memory_mode: ThreadMemoryMode::Enabled,
     }
 }
 

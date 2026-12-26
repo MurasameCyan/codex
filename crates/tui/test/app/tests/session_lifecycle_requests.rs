@@ -1583,7 +1583,6 @@ async fn older_pagination_reconciles_review_prompts_across_page_boundaries() -> 
                 text: format!("review output {index}"),
             }],
             phase: None,
-            memory_citation: None,
             delivery: None,
             questions: None,
         })
@@ -1784,7 +1783,6 @@ fn create_large_paginated_history(
                     text: format!("history output {index}"),
                 }],
                 phase: None,
-                memory_citation: None,
                 delivery: None,
                 questions: None,
             }),
@@ -2297,7 +2295,6 @@ async fn underfilled_scrollback_fetches_older_pages_without_opening_the_transcri
                     text: format!("scrollback output {index}"),
                 }],
                 phase: None,
-                memory_citation: None,
                 delivery: None,
                 questions: None,
             }),

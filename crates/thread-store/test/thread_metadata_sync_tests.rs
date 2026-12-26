@@ -50,7 +50,6 @@ async fn create_metadata_records_originator_without_project() {
         metadata: ThreadPersistenceMetadata {
             cwd: None,
             model_provider: "test-provider".to_string(),
-            memory_mode: ThreadMemoryMode::Enabled,
         },
     })
     .await;
@@ -327,7 +326,6 @@ fn paginated_resume_history_does_not_reapply_initial_metadata() {
     let thread_id = ThreadId::new();
     let mut meta = session_meta(thread_id);
     meta.meta.history_mode = ThreadHistoryMode::Paginated;
-    meta.meta.memory_mode = Some("disabled".to_string());
     meta.git = Some(GitInfo {
         commit_hash: None,
         branch: Some("stale-branch".to_string()),
@@ -343,7 +341,6 @@ fn paginated_resume_history_does_not_reapply_initial_metadata() {
 
     let update = sync.take_pending_update().expect("pending metadata update");
     assert_eq!(update.patch.git_info, None);
-    assert_eq!(update.patch.memory_mode, None);
     assert_eq!(update.patch.preview.as_deref(), Some("hello metadata"));
 }
 
@@ -390,7 +387,6 @@ fn resume_params(thread_id: ThreadId, history: Vec<RolloutItem>) -> ResumeThread
         metadata: ThreadPersistenceMetadata {
             cwd: None,
             model_provider: "test-provider".to_string(),
-            memory_mode: ThreadMemoryMode::Enabled,
         },
     }
 }

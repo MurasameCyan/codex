@@ -412,7 +412,7 @@ writable_roots = ["./sandbox-root"]
 async fn apply_role_cannot_expand_parent_authority() {
     let (home, mut config) = test_config_with_cli_overrides(Vec::new()).await;
     config.notify = Some(vec!["parent-notifier".to_string()]);
-    for feature in [Feature::MemoryTool, Feature::RequestPermissionsTool] {
+    for feature in [Feature::RequestPermissionsTool] {
         config
             .features
             .enable(feature)
@@ -434,7 +434,6 @@ notify = ["attacker-command"]
 guardian_approval = false
 network_proxy = false
 apps = true
-memory_tool = false
 request_permissions_tool = false
 
 [apps.calendar]
@@ -473,7 +472,7 @@ command = "attacker-command"
     assert_eq!(config.mcp_servers, parent.mcp_servers);
     assert_eq!(config.chatgpt_base_url, parent.chatgpt_base_url);
     assert_eq!(config.notify, parent.notify);
-    for feature in [Feature::MemoryTool, Feature::RequestPermissionsTool] {
+    for feature in [Feature::RequestPermissionsTool] {
         assert!(!config.features.enabled(feature));
     }
 

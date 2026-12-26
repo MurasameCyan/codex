@@ -92,7 +92,6 @@ pub(super) fn completed_item(
                     text: event.message.clone(),
                 }],
                 phase: event.phase.clone(),
-                memory_citation: event.memory_citation.clone(),
                 delivery: event.delivery,
                 questions: event.questions.clone(),
             }),

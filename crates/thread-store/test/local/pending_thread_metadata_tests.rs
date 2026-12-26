@@ -6,10 +6,8 @@ use codex_protocol::models::BaseInstructions;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::ThreadHistoryMode;
-use codex_protocol::protocol::ThreadMemoryMode;
 use codex_protocol::protocol::UserMessageEvent;
 use codex_rollout::RolloutItem;
-use codex_rollout::RolloutRecorder;
 use pretty_assertions::assert_eq;
 use tempfile::TempDir;
 
@@ -17,7 +15,6 @@ use super::*;
 use crate::CreateThreadParams;
 use crate::LiveThread;
 use crate::ThreadPersistenceMetadata;
-use crate::UpdateThreadMetadataParams;
 use crate::local::test_support::test_config;
 
 #[tokio::test]
@@ -97,52 +94,6 @@ async fn pending_rollout_compatible_metadata_does_not_deadlock() {
     assert_eq!(metadata.title, "staged-name");
     assert_eq!(metadata.model_provider, "test-provider");
     assert_eq!(metadata.model.as_deref(), Some("updated-model"));
-    assert_pending_metadata_consumed(&store, thread_id).await;
-}
-
-#[tokio::test]
-async fn pending_rollout_compatible_metadata_is_written_with_observed_update() {
-    let (_home, store, _runtime) = store_with_runtime().await;
-    let thread_id = ThreadId::new();
-
-    store
-        .stage_pending_thread_metadata(
-            thread_id,
-            ThreadMetadataPatch {
-                memory_mode: Some(ThreadMemoryMode::Disabled),
-                ..Default::default()
-            },
-        )
-        .await
-        .expect("stage pending metadata");
-    let _live_thread = LiveThread::create(store.clone(), create_thread_params(thread_id))
-        .await
-        .expect("create live thread");
-    store
-        .update_thread_metadata(UpdateThreadMetadataParams {
-            thread_id,
-            patch: ThreadMetadataPatch {
-                model: Some("observed-model".to_string()),
-                ..Default::default()
-            },
-            include_archived: false,
-        })
-        .await
-        .expect("apply observed metadata");
-
-    let rollout_path = store
-        .live_rollout_path(thread_id)
-        .await
-        .expect("rollout path");
-    let (items, _, _) = RolloutRecorder::load_rollout_items(rollout_path.as_path())
-        .await
-        .expect("load durable rollout");
-    let memory_mode = items.iter().rev().find_map(|item| match item {
-        RolloutItem::SessionMeta(session_meta) => session_meta.meta.memory_mode.as_deref(),
-        _ => None,
-    });
-
-    assert_eq!(memory_mode, Some("disabled"));
     assert_pending_metadata_consumed(&store, thread_id).await;
 }
 
@@ -279,7 +230,6 @@ fn create_thread_params(thread_id: ThreadId) -> CreateThreadParams {
         metadata: ThreadPersistenceMetadata {
             cwd: Some(std::env::current_dir().expect("cwd")),
             model_provider: "test-provider".to_string(),
-            memory_mode: ThreadMemoryMode::Enabled,
         },
     }
 }

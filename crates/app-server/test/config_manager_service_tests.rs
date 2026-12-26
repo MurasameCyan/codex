@@ -1436,16 +1436,6 @@ exclude = []
 "#,
         ),
         (
-            r#"[memories]
-no_memories_if_mcp_or_web_search = false
-"#,
-            "memories",
-            serde_json::json!({"disable_on_external_context": true}),
-            r#"[memories]
-disable_on_external_context = true
-"#,
-        ),
-        (
             r#"[features]
 network_proxy = true
 "#,
